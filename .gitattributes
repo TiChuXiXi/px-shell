@@ -1,0 +1,11 @@
+* text=auto
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.md text eol=lf
+*.ps1 text eol=crlf
+*.py text eol=lf
+*.png binary
+*.gif binary
+*.ico binary
+*.mp4 binary

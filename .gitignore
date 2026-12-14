@@ -1,0 +1,7 @@
+/target
+/.work
+/dist
+*.pdb
+*.log
+.vscode/
+.idea/

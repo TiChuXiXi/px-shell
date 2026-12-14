@@ -1,0 +1,102 @@
+<div align="center">
+
+<img src="assets/word.png" alt="PX Shell" width="322">
+
+# PX Shell · 像素远程终端
+
+**搜到主机，点一下登录。终端、文件和监控跟着标签一起切换。**
+
+[下载 Windows x64 版](https://github.com/TiChuXiXi/px-shell/releases/latest/download/PX-Shell-v0.1.0-Windows-x64.zip)　·　[播放 34 秒宣传片](docs/px-shell.mp4)　·　[使用指南](docs/QUICKSTART.md)
+
+[![PX Shell 宣传片动态预览，点击播放带音乐的高清版](docs/preview.gif)](https://github.com/TiChuXiXi/px-shell/blob/main/docs/px-shell.mp4)
+
+**[带音乐的高清 MP4](https://github.com/TiChuXiXi/px-shell/releases/download/v0.1.0/px-shell.mp4)**　·　1600 × 1000　·　30 fps　·　原创像素画与配乐
+
+</div>
+
+PX Shell 是为 Windows 10 和 Windows 11 x64 设计的 Rust + GPUI 桌面应用。打开应用先看到主机簿。把生产环境、开发机和个人服务器按项目分组，常用的加星。要查一台服务器，按 `Ctrl+K`，输入名称、地址、用户名或备注即可。
+
+项目署名按仓库作者指定
+
+**由 Codex 中的 GPT6.3Astra 全权实现。**
+
+## 第一次使用
+
+1. 从 [Releases](https://github.com/TiChuXiXi/px-shell/releases) 下载 ZIP，解压后运行 `px-shell.exe`。免安装，图标、像素场景和着色器已打包进程序。
+2. 点击「新建 SSH 连接」，或在搜索框输入 `dev@example.org:2222`。选择密码或私钥，填写组名和备注。
+3. 通过可信渠道核对首次连接显示的 SHA-256 主机指纹，再点击「信任并连接」。选中「记住凭据」后，下次可直接点击主机登录。
+
+**从 FinalShell 搬过来**　点击「导入主机」，选择原来的 `conn` 目录。程序会递归查找 `*_connect_config.json`，读取支持的主机资料，以子目录分组，跳过相同登录目标。原密码、私钥内容与信任记录不会迁移。也可以选择 OpenSSH 的 `config` 文件导入简单的单主机条目。导入后请复核账号和地址。
+
+![连接管理、检索和分组](docs/hosts.png)
+
+## 一次 SSH 连接，三个工作区
+
+| 工作区 | 可以做什么 |
+| --- | --- |
+| 连接管理 | 分组、收藏、最近使用、复制配置、批量打开、会话切换、断线后手动重连 |
+| 终端 | SSH 交互式 PTY、ANSI 颜色、中文输入、5,000 行回滚、定位最近匹配行、选区复制、多行粘贴确认 |
+| 远程文件 | SFTP 目录浏览、拖入上传、多文件选择、下载、改名、新建目录、删除、远程 UTF-8 文本编辑、操作记录 |
+| 主机监控 | Linux CPU、内存、根分区、负载、运行时间、收发速率与进程，约每 3 秒采样 |
+| 快捷命令 | 自定义命令、当前会话输入框历史、前缀补全、填入后修改再发送 |
+| 本地工具 | 独立的 Windows PowerShell / ConPTY 标签，终端字号调整，三套像素场景和动效开关 |
+
+![真实客户端连接本机 SSH 测试服务，显示终端、监控和 SFTP](docs/terminal.png)
+
+远程通信通过 `russh` 和 `russh-sftp` 在进程内完成。终端、SFTP 和 Linux 指标采集分别使用同一 SSH 连接中的独立通道。可以收起文件区、调整高度或单独关闭监控。SSH 登录无需安装本地 OpenSSH 客户端。
+
+演示片和截图使用实际客户端，连接的是仓库内的 [回环测试服务](scripts/fixture.py)。服务器名称、终端响应和监控指标是演示数据。新安装时主机簿为空。
+
+## 快捷键
+
+| 按键 | 操作 |
+| --- | --- |
+| `Ctrl+N` / `Ctrl+K` | 新建连接 / 搜索主机 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个会话 |
+| `Ctrl+Shift+W` | 关闭会话 |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | 复制终端选区 / 粘贴 |
+| `Ctrl+Shift+F` | 查找当前终端输出和回滚内容 |
+| `↑` `↓` / `Tab` / `Esc` | 命令框历史 / 前缀补全 / 回到终端 |
+| `Ctrl+S` | 提交远程文本修改 |
+
+## 数据与适用范围
+
+- 配置位于 `%APPDATA%\PX Shell\book.json`。密码和私钥口令默认不保存。选择记住后使用当前 Windows 用户的 DPAPI 加密。主机信息、密钥路径、备注、快捷命令和指纹是明文。请勿在备注、快捷命令中放置口令。
+- 首次登录前核对主机指纹，指纹变化时客户端阻止认证。只有在管理员确认换钥后，才应在「偏好设置」移除旧记录。PX Shell 使用自己的指纹表。
+- 监控依赖远端允许 SSH exec，以及 Linux 的 `/proc`、`ps`、`awk`、`df` 等工具。关闭监控后，终端与文件管理仍可独立使用。
+- 文件传输采用新建目标文件策略，遇到同名文件会报错。远程编辑限 128 KiB 以内的 UTF-8 文本。保存前会比对原文，写入期间断网仍可能留下不完整文件，重要文件请先备份。
+- 本版聚焦 [FinalShell 功能清单](https://www.hostbuf.com/t/988.html) 中的 SSH 日常管理流程。暂不支持 RDP、跳板机、隧道转发、云同步、断点续传、交互式多因素认证或全部终端控制序列。SFTP 的「终端进入」会把目录切换命令填到命令框，供确认后执行。
+- 面向 Windows 10 22H2 / Windows 11 x64，需支持 Direct3D 11 的图形环境。已在 Windows 10 22H2 实机验证。Windows 11 尚未独立实测。首版二进制未签名，发布页提供 SHA-256 校验清单。
+
+## 构建与验证
+
+安装 Rust stable MSVC、Visual Studio 2022 的 C++ 桌面开发工具和 Windows SDK。若 SDK 位于自定义目录，可在 PowerShell 指定 `fxc.exe` 的路径。
+
+```powershell
+$kits = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10
+$env:GPUI_FXC_PATH = (Get-ChildItem (Join-Path $kits 'bin\*\x64\fxc.exe') | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+cargo build --locked --release
+cargo test --locked --release
+cargo clippy --locked --release --all-targets -- -D warnings
+```
+
+运行 `.\scripts\release.ps1` 可生成 ZIP、依赖声明和校验值。打包脚本需要 Python 3。资源已签入仓库，重新绘制可安装 Pillow 后运行 `python scripts/pixels.py`。
+
+### 本机回环测试
+
+用两个 PowerShell 窗口在仓库根目录运行。测试服务仅监听 `127.0.0.1:22471`，使用临时生成的 Ed25519 密钥、隔离的 SFTP 根目录和固定测试响应，不执行输入的 shell 命令。
+
+```powershell
+# 窗口一
+python -m pip install asyncssh
+$env:PX_FIXTURE = "$PWD\.work\fixture"
+python scripts/fixture.py
+```
+
+```powershell
+# 窗口二，沿用上面的构建环境
+$env:PX_FIXTURE = "$PWD\.work\fixture"
+cargo test --release --locked -- --include-ignored
+```
+
+回环测试覆盖指纹核对与变更拦截、密码和私钥登录、PTY 数据、监控解析、SFTP 上传下载逐字节比对、重名保护、远程编辑冲突检测及清理。结束后在窗口一按 `Ctrl+C` 停止测试服务。

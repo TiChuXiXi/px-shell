@@ -1,0 +1,63 @@
+"""Local-only SSH/SFTP fixture for PX Shell tests and demo footage. No command execution."""
+import asyncio
+import math
+import os
+import tempfile
+from pathlib import Path
+import asyncssh
+
+base=Path(os.environ.get('PX_FIXTURE',tempfile.mkdtemp())).resolve()
+base.mkdir(exist_ok=True,parents=True)
+root=base/'sftp'
+root.mkdir(exist_ok=True)
+for folder in ('config','backups','logs','www'):
+    (root/folder).mkdir(exist_ok=True)
+(root/'config'/'app.toml').write_text('[server]\nname = "Sky Station"\nport = 8080\n\n[logs]\nlevel = "info"\n',encoding='utf-8')
+(root/'status.txt').write_text('PX Shell test file. UTF-8. Hello world!\n',encoding='utf-8')
+(root/'welcome.md').write_text('# Hello, pilot!\n\nWelcome to the floating islands.\n',encoding='utf-8')
+def key(name):
+    path=base/name
+    if not path.exists():asyncssh.generate_private_key('ssh-ed25519').write_private_key(path)
+    return asyncssh.read_private_key(path)
+client_key=key("pilot-key")
+class Server(asyncssh.SSHServer):
+    def begin_auth(self,user):return True
+    def password_auth_supported(self):return True
+    def public_key_auth_supported(self):return True
+    def validate_password(self,user,pw):return user=='pilot' and pw=='px-local-fixture'
+    def validate_public_key(self,user,k):return user=='pilot' and k==client_key.convert_to_public()
+tick=0
+async def session(p):
+    global tick
+    if p.command:
+        if '/proc/stat' not in p.command:
+            p.exit(1);return
+        tick+=1
+        p.stdout.write(f'{5000+tick*300} {3500+tick*215+int(40*math.sin(tick))}\n8388608 {5203000+int(910000*math.sin(tick/2))}\n48\n{343434+432130*tick} {555000+114200*tick}\n{1157820+tick*3}\n0.32 0.24 0.18\nCOMMAND %CPU %MEM\nnginx 4.2 1.8\npostgres 3.1 8.6\nnode 2.7 2.2\nredis-server 1.1 0.9\nsshd 0.4 0.8\nsystemd 0.1 0.2\n')
+        p.exit(0);return
+    p.stdout.write('\x1b[1;36m  ╭─────────────────────────────────────╮\n  │  SKY STATION   /   SSH LAB          │\n  ╰─────────────────────────────────────╯\x1b[0m\n\n  Welcome to \x1b[1;33mPX Shell\x1b[0m   ·   local SSH demonstration\n  \x1b[90mLinux 6.8   x86_64    /    SFTP ready\x1b[0m\n\n')
+    prompt=True
+    while True:
+        if prompt:p.stdout.write('\x1b[1;32mpilot@sky-station\x1b[0m:\x1b[36m~\x1b[0m$ ')
+        try:s=await p.stdin.readline()
+        except asyncssh.TerminalSizeChanged:
+            prompt=False
+            continue
+        except asyncssh.BreakReceived:continue
+        if not s or s.strip()=='exit':break
+        prompt=True
+        cmd=s.strip()
+        answers={'ls':'\x1b[34mbackups/    config/    logs/    www/\x1b[0m    status.txt    welcome.md',
+                 'pwd':'/','whoami':'pilot','uptime':'13:42:22 up 13 days, 9:37, 1 user, load average: 0.32, 0.24, 0.18',
+                 'df -h':'Filesystem     Size  Used Avail Use% Mounted on\n/dev/vda1       80G   38G   42G  48% /\ntmpfs          4.0G  4.0M  4.0G   1% /run',
+                 'uname -a && uptime':'Linux sky-station 6.8 x86_64 GNU/Linux\n13:42:22 up 13 days, 9:37, 1 user, load average: 0.32, 0.24, 0.18',
+                 'free -h':'              total        used        free     available\nMem:          8.0Gi       3.1Gi       1.6Gi       4.9Gi',
+                 'cat welcome.md':(root/'welcome.md').read_text(encoding='utf-8')}
+        p.stdout.write(answers.get(cmd,'Local SSH fixture: '+cmd)+'\n')
+    p.exit(0)
+async def main():
+    async with await asyncssh.create_server(Server,'127.0.0.1',22471,server_host_keys=[key("host-key")],
+                 process_factory=session,sftp_factory=lambda ch:asyncssh.SFTPServer(ch,chroot=str(root))) as server:
+        print('Fixture ready at 127.0.0.1:22471',base,flush=True)
+        await server.wait_closed()
+asyncio.run(main())
