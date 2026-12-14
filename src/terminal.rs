@@ -182,6 +182,10 @@ impl Terminal {
         self.parser.screen_mut().set_size(rows, cols);
         let _ = self.tx.send(Control::Size(cols, rows));
     }
+    pub fn caret(&self) -> Point<Pixels> {
+        let (y, x) = self.parser.screen().cursor_position();
+        self.area.origin + point(px(x as f32 * self.cw), px(y as f32 * self.lh))
+    }
     pub fn paint(
         &mut self,
         b: Bounds<Pixels>,

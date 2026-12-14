@@ -28,6 +28,7 @@ pub enum Control {
 pub enum Op {
     List(String),
     Read(String),
+    Preview(String, u64),
     Write(String, String, String),
     Upload(PathBuf, String),
     Download(String, PathBuf),
@@ -61,6 +62,7 @@ pub enum Event {
     Closed(String),
     Dir(String, Vec<Entry>),
     Document(String, String),
+    Preview(String, u64, Result<crate::preview::Preview, String>),
     FileStatus(String, bool),
     Sample(Stats),
     MonitorError(String),
@@ -297,12 +299,12 @@ async fn text(ftp: &SftpSession, path: &str) -> Result<String> {
     let mut buf = Vec::new();
     ftp.open(path)
         .await?
-        .take(131073)
+        .take(crate::preview::EDIT_LIMIT + 1)
         .read_to_end(&mut buf)
         .await?;
     ensure!(
-        buf.len() <= 131072 && !buf.contains(&0),
-        "仅支持编辑 128 KB 以内的 UTF-8 文本"
+        buf.len() <= crate::preview::EDIT_LIMIT as usize && !buf.contains(&0),
+        "仅可编辑 128 KiB 以内的 UTF-8 文本，请选择预览或下载"
     );
     String::from_utf8(buf).context("文件不是 UTF-8 文本")
 }
@@ -320,6 +322,7 @@ async fn copy<R: AsyncReadExt + Unpin, W: AsyncWriteExt + Unpin>(
         if len == 0 {
             break;
         }
+        ensure!(n + len as u64 <= size, "文件大小已变化，请刷新后重试");
         to.write_all(&buf[..len]).await?;
         n += len as u64;
         if last.elapsed().as_millis() >= 160 {
@@ -339,6 +342,13 @@ async fn copy<R: AsyncReadExt + Unpin, W: AsyncWriteExt + Unpin>(
 async fn operate(ftp: &SftpSession, link: &Link, path: &mut String, op: Op) -> Result<()> {
     match op {
         Op::List(next) => return list(ftp, link, path, &next).await,
+        Op::Preview(name, page) => {
+            let result = crate::preview::read(ftp, &name, page)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            link.send(Event::Preview(name, page, result)).await;
+            return Ok(());
+        }
         Op::Read(name) => {
             let content = text(ftp, &name).await?;
             link.send(Event::Document(name, content)).await;
@@ -349,7 +359,10 @@ async fn operate(ftp: &SftpSession, link: &Link, path: &mut String, op: Op) -> R
                 text(ftp, &name).await? == old,
                 "远端文件有变化，请重新打开后再修改"
             );
-            ensure!(data.len() <= 131072, "编辑内容过长");
+            ensure!(
+                data.len() <= crate::preview::EDIT_LIMIT as usize,
+                "编辑内容过长"
+            );
             let mut file = ftp.create(&name).await?;
             file.write_all(data.as_bytes()).await?;
             file.shutdown().await?;
@@ -367,15 +380,29 @@ async fn operate(ftp: &SftpSession, link: &Link, path: &mut String, op: Op) -> R
             copy(file, to, link, size).await?;
         }
         Op::Download(remote, local) => {
-            let size = ftp.metadata(&remote).await?.len();
+            ensure!(
+                !tokio::fs::try_exists(&local).await?,
+                "请选择未被占用的新文件名"
+            );
             let from = ftp.open(remote).await?;
-            let file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(local)
-                .await
-                .context("请选择未被占用的新文件名")?;
-            copy(from, file, link, size).await?;
+            let size = from
+                .metadata()
+                .await?
+                .size
+                .context("服务器未提供文件大小")?;
+            let parent = local.parent().context("请选择下载目录")?.to_path_buf();
+            let temp = tokio::task::spawn_blocking(move || {
+                tempfile::Builder::new()
+                    .prefix(".px-")
+                    .suffix(".part")
+                    .tempfile_in(parent)
+            })
+            .await??;
+            let (file, part) = temp.into_parts();
+            copy(from, tokio::fs::File::from_std(file), link, size).await?;
+            tokio::task::spawn_blocking(move || part.persist_noclobber(local))
+                .await?
+                .context("目标文件已存在或无法保存，请换一个文件名")?;
         }
         Op::Mkdir(name) => ftp.create_dir(name).await?,
         Op::Rename(old, new) => {

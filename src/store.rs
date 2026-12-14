@@ -22,9 +22,25 @@ pub fn folder() -> PathBuf {
         })
 }
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Protocol {
+    #[default]
+    Ssh,
+    Rdp,
+}
+impl Protocol {
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Ssh => 22,
+            Self::Rdp => 3389,
+        }
+    }
+}
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Host {
+    pub protocol: Protocol,
+    pub fullscreen: bool,
     pub id: u64,
     pub name: String,
     pub group: String,
@@ -42,17 +58,18 @@ impl Host {
     pub fn endpoint(&self) -> String {
         format!("[{}]:{}", self.address.to_lowercase(), self.port)
     }
+    pub fn socket(&self) -> String {
+        if self.address.contains(':') {
+            format!("[{}]:{}", self.address, self.port)
+        } else {
+            format!("{}:{}", self.address, self.port)
+        }
+    }
     pub fn target(&self) -> String {
-        format!(
-            "{}@{}:{}",
-            self.user,
-            if self.address.contains(':') {
-                format!("[{}]", self.address)
-            } else {
-                self.address.clone()
-            },
-            self.port
-        )
+        match self.protocol {
+            Protocol::Ssh => format!("{}@{}", self.user, self.socket()),
+            Protocol::Rdp => format!("rdp://{}", self.socket()),
+        }
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -61,25 +78,43 @@ impl Host {
                 && !self.address.contains(char::is_whitespace),
             "请填写主机名或 IP 地址"
         );
-        ensure!(
-            !self.user.is_empty() && !self.user.contains(char::is_control),
-            "请填写登录用户名"
-        );
+        if self.protocol == Protocol::Rdp {
+            ensure!(
+                self.user.is_empty() && self.secret.is_empty() && self.key.is_empty(),
+                "远程桌面凭据由 Windows 管理"
+            );
+            ensure!(
+                self.address.parse::<std::net::IpAddr>().is_ok()
+                    || self
+                        .address
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_')),
+                "无效的远程桌面地址"
+            );
+        } else {
+            ensure!(
+                !self.user.is_empty() && !self.user.contains(char::is_control),
+                "请填写登录用户名"
+            );
+        }
         ensure!(self.port > 0, "端口范围为 1–65535");
         Ok(())
     }
     pub fn parse(text: &str) -> Result<Self> {
-        let s = text
-            .trim()
-            .trim_start_matches("ssh://")
-            .trim_end_matches('/');
-        let (user, addr) = s.rsplit_once('@').unwrap_or(("root", s));
+        let raw = text.trim().trim_end_matches('/');
+        let (protocol, user, addr) = if let Some(addr) = raw.strip_prefix("rdp://") {
+            (Protocol::Rdp, "", addr)
+        } else {
+            let s = raw.strip_prefix("ssh://").unwrap_or(raw);
+            let (user, addr) = s.rsplit_once('@').unwrap_or(("root", s));
+            (Protocol::Ssh, user, addr)
+        };
         let (addr, port) = if let Some(ip) = addr.strip_prefix('[') {
             let (ip, rest) = ip.split_once(']').context("IPv6 地址缺少 ]")?;
             (
                 ip,
                 if rest.is_empty() {
-                    22
+                    protocol.port()
                 } else {
                     rest.strip_prefix(':').context("地址格式错误")?.parse()?
                 },
@@ -88,9 +123,10 @@ impl Host {
             let (ip, p) = addr.split_once(':').unwrap();
             (ip, p.parse().context("端口格式错误")?)
         } else {
-            (addr, 22)
+            (addr, protocol.port())
         };
         let h = Self {
+            protocol,
             address: addr.into(),
             port,
             user: user.into(),
@@ -241,6 +277,10 @@ impl Book {
             return Ok(Self::default());
         }
         let mut book: Self = serde_json::from_slice(&fs::read(path)?)?;
+        let highest = book.hosts.iter().map(|h| h.id).max().unwrap_or(0);
+        book.next_id = book
+            .next_id
+            .max(highest.checked_add(1).context("主机编号超出范围")?);
         book.theme %= 3;
         book.font = book.font.clamp(12, 24);
         Ok(book)
@@ -256,7 +296,10 @@ impl Book {
     pub fn put(&mut self, mut h: Host) -> u64 {
         if h.id == 0 {
             h.id = self.next_id;
-            self.next_id += 1
+            self.next_id += 1;
+            let id = h.id;
+            self.hosts.push(h);
+            return id;
         }
         let id = h.id;
         if let Some(old) = self.hosts.iter_mut().find(|x| x.id == id) {
@@ -266,14 +309,22 @@ impl Book {
         }
         id
     }
-    pub fn import(&mut self, path: &Path) -> Result<usize> {
+    pub fn read_import(path: &Path) -> Result<Vec<Host>> {
         let mut list = vec![];
         if path.is_dir() {
             read_final(path, path, 0, &mut list)?
         } else {
+            ensure!(
+                fs::metadata(path)?.len() <= 16 * 1024 * 1024,
+                "请选择 OpenSSH config 文本文件"
+            );
             let data = fs::read_to_string(path)?;
             let mut item = None::<Host>;
-            for line in data.lines().chain(["Host *"]) {
+            for line in data
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .chain(["Host *"])
+            {
                 let line = line.split('#').next().unwrap().trim();
                 let Some((key, val)) = line.split_once([' ', '\t', '=']) else {
                     continue;
@@ -315,17 +366,22 @@ impl Book {
                 }
             }
         }
+        Ok(list)
+    }
+    pub fn merge(&mut self, list: Vec<Host>) -> usize {
+        let mut existing: std::collections::HashSet<_> =
+            self.hosts.iter().map(Host::target).collect();
         let before = self.hosts.len();
         for h in list {
-            if h.validate().is_ok() && !self.hosts.iter().any(|x| x.target() == h.target()) {
+            if h.validate().is_ok() && existing.insert(h.target()) {
                 self.put(h);
             }
         }
-        Ok(self.hosts.len() - before)
+        self.hosts.len() - before
     }
 }
 fn read_final(root: &Path, path: &Path, depth: usize, out: &mut Vec<Host>) -> Result<()> {
-    if depth > 10 || out.len() > 10000 {
+    if depth > 10 {
         bail!("目录过大，请选择 FinalShell 的 conn 文件夹")
     }
     for entry in fs::read_dir(path)? {
@@ -346,7 +402,10 @@ fn read_final(root: &Path, path: &Path, depth: usize, out: &mut Vec<Host>) -> Re
         {
             continue;
         }
-        let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&fs::read(entry.path())?) else {
+        let data = fs::read(entry.path())?;
+        let Ok(doc) = serde_json::from_slice::<serde_json::Value>(
+            data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data),
+        ) else {
             continue;
         };
         let kind = ["conection_type", "connection_type", "type"]
@@ -360,7 +419,7 @@ fn read_final(root: &Path, path: &Path, depth: usize, out: &mut Vec<Host>) -> Re
         let get = |key: &str| doc[key].as_str().unwrap_or("").trim().to_owned();
         let mut h = Host {
             address: get("host"),
-            name: get("name"),
+            name: get("name").replace(['\n', '\r'], " "),
             note: get("description").replace(['\n', '\r'], " "),
             port: doc["port"]
                 .as_u64()
@@ -380,6 +439,7 @@ fn read_final(root: &Path, path: &Path, depth: usize, out: &mut Vec<Host>) -> Re
         if h.group.is_empty() {
             h.group = "FinalShell".into()
         }
+        ensure!(out.len() < 10000, "目录过大，请分批导入主机");
         out.push(h);
     }
     Ok(())
@@ -397,6 +457,36 @@ mod tests {
         assert!(Host::parse("a@").is_err());
     }
     #[test]
+    fn desktop_and_legacy_profiles() {
+        let legacy: Host =
+            serde_json::from_str(r#"{"address":"host","port":22,"user":"dev"}"#).unwrap();
+        assert_eq!(legacy.target(), "dev@host:22");
+        let mut profile = Host::parse("rdp://office.test").unwrap();
+        profile.fullscreen = true;
+        let saved = serde_json::to_vec(&profile).unwrap();
+        let restored: Host = serde_json::from_slice(&saved).unwrap();
+        assert!(restored.fullscreen);
+        assert_eq!(restored.protocol, Protocol::Rdp);
+        assert!(restored.secret.is_empty() && restored.key.is_empty());
+        assert_eq!(
+            Host::parse("rdp://office.test").unwrap().target(),
+            "rdp://office.test:3389"
+        );
+        assert_eq!(
+            Host::parse("rdp://[::1]:3391").unwrap().target(),
+            "rdp://[::1]:3391"
+        );
+        for bad in [
+            "rdp://user@host",
+            "rdp://host /f",
+            "rdp://host:0",
+            "rdp://a:12:34",
+            "rdp://test\\file",
+        ] {
+            assert!(Host::parse(bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
     fn dpapi() {
         let mut h = Host::parse("test@example.org").unwrap();
         h.remember("a test phrase").unwrap();
@@ -406,11 +496,24 @@ mod tests {
         assert!(h.unlock().is_err());
     }
     #[test]
+    fn large_import_skips_duplicate_and_invalid_records() {
+        let mut book = Book::default();
+        let list: Vec<_> = (0..10000)
+            .map(|n| Host::parse(&format!("demo@host-{n}")).unwrap())
+            .collect();
+        assert_eq!(book.merge(list.clone()), 10000);
+        assert_eq!(book.merge(list), 0);
+        assert_eq!(book.merge(vec![Host::default()]), 0);
+        assert_eq!(book.hosts[9999].id, 10000);
+    }
+    #[test]
     fn migration() {
         let temp = std::env::temp_dir().join(format!("px-import-{}", std::process::id()));
         fs::create_dir_all(&temp).unwrap();
         let path = temp.join("test_connect_config.json");
         fs::write(&path,r#"{"name":"a","host":"demo.test","type":100,"port":222,"user_name":"demo","password":"never-import"}"#).unwrap();
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, [b"\xef\xbb\xbf".as_slice(), &original].concat()).unwrap();
         let other = temp.join("other_connect_config.json");
         fs::write(
             &other,
@@ -418,8 +521,8 @@ mod tests {
         )
         .unwrap();
         let mut b = Book::default();
-        assert_eq!(b.import(&temp).unwrap(), 1);
-        assert_eq!(b.import(&temp).unwrap(), 0);
+        assert_eq!(b.merge(Book::read_import(&temp).unwrap()), 1);
+        assert_eq!(b.merge(Book::read_import(&temp).unwrap()), 0);
         assert_eq!(b.hosts[0].target(), "demo@demo.test:222");
         assert!(b.hosts[0].secret.is_empty());
         fs::remove_file(path).unwrap();

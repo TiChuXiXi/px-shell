@@ -13,9 +13,12 @@ python scripts/notices.py
 if ($LASTEXITCODE) { throw 'Dependency notice generation failed' }
 Copy-Item -LiteralPath target/release/px-shell.exe -Destination dist/px-shell.exe -Force
 Copy-Item -LiteralPath docs/QUICKSTART.md -Destination dist/QUICKSTART.md -Force
-$archive = 'dist/PX-Shell-v0.1.0-Windows-x64.zip'
+$metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+$version = ($metadata.packages | Where-Object { $_.name -eq 'px-shell' }).version
+if (-not $version) { throw 'Package version not found' }
+$archive = "dist/PX-Shell-v$version-Windows-x64.zip"
 Compress-Archive -LiteralPath 'dist/px-shell.exe','dist/QUICKSTART.md','dist/THIRD-PARTY-NOTICES.txt' -DestinationPath $archive -Force
-Get-FileHash -Algorithm SHA256 -LiteralPath $archive,'dist/px-shell.exe','docs/px-shell.mp4' |
+Get-FileHash -Algorithm SHA256 -LiteralPath $archive,'dist/px-shell.exe' |
     ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } |
     Set-Content -Encoding ascii -LiteralPath dist/SHA256SUMS.txt
 Get-Content -LiteralPath dist/SHA256SUMS.txt

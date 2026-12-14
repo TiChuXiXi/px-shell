@@ -10,10 +10,25 @@ pub struct Editor {
     cursor: usize,
     anchor: usize,
     marked: String,
+    mark_epoch: u64,
     bounds: [Bounds<Pixels>; 10],
     scroll: [(usize, usize); 10],
 }
 impl Editor {
+    pub fn marked(&self) -> &str {
+        if self.mark_epoch == native::ime_epoch() {
+            &self.marked
+        } else {
+            ""
+        }
+    }
+    pub fn clear_stale_mark(&mut self) -> bool {
+        if !self.marked.is_empty() && self.marked().is_empty() {
+            self.marked.zeroize();
+            return true;
+        }
+        false
+    }
     pub fn set(&mut self, i: usize, value: String) {
         self.values[i] = value;
         self.scroll[i] = (0, 0)
@@ -171,7 +186,7 @@ impl Editor {
                     px((y as f32 - first as f32) * 21.),
                 )
         };
-        if s.is_empty() && self.marked.is_empty() {
+        if s.is_empty() && (!active || self.marked().is_empty()) {
             terminal::draw_text(hint.to_owned(), b.origin, (14., 21.), DIM, false, w, cx)
         }
         let mut offset = 0;
@@ -204,8 +219,16 @@ impl Editor {
         if active {
             let p = pos(col, row);
             w.paint_quad(fill(Bounds::new(p, size(px(2.), px(20.))), rgb(accent)));
-            if !self.marked.is_empty() && i != PASS {
-                terminal::draw_text(self.marked.clone(), p, (14., 21.), accent, false, w, cx)
+            if !self.marked().is_empty() && i != PASS {
+                terminal::draw_text(
+                    self.marked().to_string(),
+                    p,
+                    (14., 21.),
+                    accent,
+                    false,
+                    w,
+                    cx,
+                )
             }
         }
     }
@@ -222,6 +245,9 @@ fn cw(c: char, mask: bool) -> usize {
 
 impl Desk {
     fn insert(&mut self, s: &str) {
+        if self.picking || s.is_empty() {
+            return;
+        }
         if self.edit.active.is_some() {
             self.edit
                 .replace(s, matches!(self.dialog, Some(Dialog::Edit(_))))
@@ -247,6 +273,10 @@ impl Desk {
         }
     }
     pub fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.picking {
+            cx.stop_propagation();
+            return;
+        }
         let key = &e.keystroke;
         let k = key.key.as_str();
         let m = key.modifiers;
@@ -255,6 +285,18 @@ impl Desk {
         cx.notify();
         if k == "escape" && self.dialog.is_some() {
             self.cancel()
+        } else if matches!(k, "pageup" | "pagedown")
+            && let Some(Dialog::Preview(path, index)) = &self.dialog
+            && let Some(p) = &self.preview
+        {
+            let next = if k == "pageup" {
+                index.saturating_sub(1)
+            } else {
+                (index + 1).min(preview::count(p.total) - 1)
+            };
+            if next != *index {
+                self.preview_page(path.clone(), next)
+            }
         } else if self.dialog.is_none() && ctrl && m.shift && k == "f" && self.active.is_some() {
             self.open(Dialog::Find);
             self.edit.focus(0)
@@ -320,6 +362,9 @@ impl Desk {
                 "tab" if i == BAR => self.complete(),
                 "tab" => {
                     let order: &[usize] = match self.dialog {
+                        Some(Dialog::Host(_)) if self.protocol == Protocol::Rdp => {
+                            &[NAME, ADDR, PORT, GROUP, NOTE]
+                        }
                         Some(Dialog::Host(_)) if self.key_mode => {
                             &[NAME, ADDR, PORT, USER, KEY, PASS, GROUP, NOTE]
                         }
@@ -438,6 +483,29 @@ impl Desk {
                 })),
             )
     }
+    fn insertion_point(&self) -> Option<Point<Pixels>> {
+        if let Some(i) = self.edit.active {
+            let v = &self.edit.values[i][..self.edit.cursor];
+            let x = v
+                .rsplit('\n')
+                .next()?
+                .chars()
+                .map(|c| cw(c, i == PASS))
+                .sum::<usize>();
+            let (left, first) = self.edit.scroll[i];
+            return Some(
+                self.edit.bounds[i].origin
+                    + point(
+                        px(x.saturating_sub(left) as f32 * 8.),
+                        px(v.matches('\n').count().saturating_sub(first) as f32 * 21.),
+                    ),
+            );
+        }
+        if self.dialog.is_some() {
+            return None;
+        }
+        self.active.map(|i| self.tabs[i].term.caret())
+    }
     pub fn input_handler(&self, cx: &Cx) -> impl IntoElement + use<> {
         let entity = cx.entity();
         let focus = self.focus.clone();
@@ -445,6 +513,10 @@ impl Desk {
             |_, _, _| (),
             move |b, _, w, cx| {
                 let d = entity.read(cx);
+                native::caret(w, d.insertion_point());
+                if d.edit.active.is_none() && (d.dialog.is_some() || d.active.is_none()) {
+                    return;
+                }
                 let target = if let Some(i) = d.edit.active {
                     d.edit.bounds[i]
                 } else if let Some(i) = d.active {
@@ -467,7 +539,7 @@ impl EntityInputHandler for Desk {
         _: &mut Window,
         _: &mut Cx,
     ) -> Option<String> {
-        Some(self.edit.marked.clone())
+        Some(self.edit.marked().to_string())
     }
     fn selected_text_range(
         &mut self,
@@ -475,14 +547,14 @@ impl EntityInputHandler for Desk {
         _: &mut Window,
         _: &mut Cx,
     ) -> Option<UTF16Selection> {
-        let n = self.edit.marked.encode_utf16().count();
+        let n = self.edit.marked().encode_utf16().count();
         Some(UTF16Selection {
             range: n..n,
             reversed: false,
         })
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Cx) -> Option<Range<usize>> {
-        (!self.edit.marked.is_empty()).then(|| 0..self.edit.marked.encode_utf16().count())
+        (!self.edit.marked().is_empty()).then(|| 0..self.edit.marked().encode_utf16().count())
     }
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Cx) {
         self.edit.marked.clear();
@@ -507,6 +579,7 @@ impl EntityInputHandler for Desk {
         _: &mut Window,
         cx: &mut Cx,
     ) {
+        self.edit.mark_epoch = native::ime_epoch();
         self.edit.marked = text.into();
         cx.notify()
     }
@@ -517,29 +590,7 @@ impl EntityInputHandler for Desk {
         _: &mut Window,
         _: &mut Cx,
     ) -> Option<Bounds<Pixels>> {
-        if let Some(i) = self.edit.active {
-            let v = &self.edit.values[i][..self.edit.cursor];
-            let x = v
-                .rsplit('\n')
-                .next()
-                .unwrap()
-                .chars()
-                .map(|c| cw(c, i == PASS))
-                .sum::<usize>();
-            b.origin += point(
-                px(x.saturating_sub(self.edit.scroll[i].0) as f32 * 8.),
-                px(v.matches('\n')
-                    .count()
-                    .saturating_sub(self.edit.scroll[i].1) as f32
-                    * 21.),
-            );
-        } else if let Some(i) = self.active {
-            let (y, x) = self.tabs[i].term.parser.screen().cursor_position();
-            b.origin += point(
-                px(x as f32 * self.book.font as f32 * 0.55),
-                px(y as f32 * self.book.font as f32 * 1.36),
-            )
-        }
+        b.origin = self.insertion_point()?;
         b.size = size(px(1.), px(21.));
         Some(b)
     }

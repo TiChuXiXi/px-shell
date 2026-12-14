@@ -1,6 +1,6 @@
 [package]
 name = "px-shell"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Pixel-art SSH, SFTP and local terminal for Windows"
 repository = "https://github.com/TiChuXiXi/px-shell"
@@ -16,6 +16,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "fs", "io
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-dh", "key-ecdsa", "key-rsa", "key-encryption"] }
 russh-sftp = "2.1"
 rfd = "0.15"
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation"] }
+tempfile = "3"
 zeroize = "1"
 async-channel = "2"
 unicode-width = "0.2"

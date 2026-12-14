@@ -178,14 +178,16 @@ impl Desk {
             .border_color(rgb(BORDER))
             .child(inner)
     }
-    fn file_action(&mut self, i: usize, which: &str, cx: &mut Cx) {
+    fn file_action(&mut self, i: usize, which: &str, w: &Window, cx: &mut Cx) {
         let t = &mut self.tabs[i];
         let Some(e) = current(t) else { return };
         let path = join(&t.path, &e.name);
         let name = e.name.clone();
         let dir = e.dir;
         match which {
-            "open" => t.op(if dir { Op::List(path) } else { Op::Read(path) }),
+            "open" if dir => t.op(Op::List(path)),
+            "open" if e.size <= preview::EDIT_LIMIT => t.op(Op::Read(path)),
+            "preview" | "open" => self.preview_page(path, 0),
             "copy" => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
                 self.say("已复制远程路径")
@@ -196,18 +198,34 @@ impl Desk {
                 self.edit.focus(0)
             }
             "remove" => self.open(Dialog::Remove(path, dir)),
-            "download" => {
-                if !dir
-                    && let Some(local) = rfd::FileDialog::new()
-                        .set_title("下载为新文件")
-                        .set_file_name(&name)
-                        .save_file()
-                {
-                    t.op(Op::Download(path, local))
-                }
-            }
+            "download" if !dir => self.download(i, path, w, cx),
             _ => {}
         }
+    }
+    pub fn download(&mut self, i: usize, path: String, w: &Window, cx: &mut Cx) {
+        let id = self.tabs[i].id;
+        let name = path
+            .rsplit('/')
+            .next()
+            .unwrap_or("download")
+            .replace([':', '*', '?', '"', '<', '>', '|'], "_");
+        self.pick(
+            w,
+            cx,
+            move |dialog| {
+                Ok(dialog
+                    .set_title("下载为新文件")
+                    .set_file_name(&name)
+                    .save_file())
+            },
+            move |d, local| {
+                if let Some(tab) = d.tabs.iter_mut().find(|t| t.id == id && t.online) {
+                    tab.op(Op::Download(path, local))
+                } else {
+                    d.say("原会话已断开，下载已取消")
+                }
+            },
+        )
     }
     fn files(&self, i: usize, w: &Window, cx: &Cx) -> Div {
         let a = self.accent();
@@ -262,10 +280,25 @@ impl Desk {
                 d.open(Dialog::NewDir);
                 d.edit.focus(0)
             }))
-            .child(text_btn("↑ 上传", a, cx, move |d, _, _| {
-                if let Some(files) = rfd::FileDialog::new().pick_files() {
-                    d.upload(i, &files)
-                }
+            .child(text_btn("↑ 上传", a, cx, move |d, w, cx| {
+                let id = d.tabs[i].id;
+                let path = d.tabs[i].path.clone();
+                d.pick(
+                    w,
+                    cx,
+                    |dialog| Ok(dialog.pick_files()),
+                    move |d, files| {
+                        if let Some(i) = d
+                            .tabs
+                            .iter()
+                            .position(|t| t.id == id && t.online && t.path == path)
+                        {
+                            d.upload(i, &files)
+                        } else {
+                            d.say("会话或目录已变化，上传已取消")
+                        }
+                    },
+                );
             }));
         if f32::from(w.viewport_size().width) > 1140. {
             tools = tools.child(text_btn("终端进入", GOLD, cx, move |d, _, _| {
@@ -301,10 +334,10 @@ impl Desk {
                                     .id(("file", j))
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(move |d, e: &MouseDownEvent, _, cx| {
+                                        cx.listener(move |d, e: &MouseDownEvent, w, cx| {
                                             if e.click_count == 2 {
                                                 d.tabs[i].selected = Some(j);
-                                                d.file_action(i, "open", cx);
+                                                d.file_action(i, "open", w, cx);
                                                 cx.notify()
                                             }
                                         }),
@@ -355,16 +388,19 @@ impl Desk {
         if let Some(e) = current(t) {
             for (k, label, color) in [
                 ("open", if e.dir { "打开" } else { "编辑" }, a),
+                ("preview", "预览", GOLD),
                 ("download", "下载", a),
                 ("copy", "复制路径", SUB),
                 ("rename", "重命名", SUB),
                 ("remove", "删除", RED),
             ] {
-                if k == "download" && e.dir {
+                if (matches!(k, "download" | "preview") && e.dir)
+                    || (k == "open" && !e.dir && e.size > preview::EDIT_LIMIT)
+                {
                     continue;
                 }
-                status = status.child(text_btn(label, color, cx, move |d, _, cx| {
-                    d.file_action(i, k, cx)
+                status = status.child(text_btn(label, color, cx, move |d, w, cx| {
+                    d.file_action(i, k, w, cx)
                 }))
             }
         } else {
@@ -620,7 +656,21 @@ impl Desk {
                     move |b, _, w, cx| {
                         entity.update(cx, |d, cx| {
                             if let Some(t) = d.tabs.get_mut(i) {
-                                t.term.paint(b, font, a, w, cx)
+                                t.term.paint(b, font, a, w, cx);
+                                if d.edit.active.is_none()
+                                    && d.dialog.is_none()
+                                    && !d.edit.marked().is_empty()
+                                {
+                                    terminal::draw_text(
+                                        d.edit.marked().into(),
+                                        t.term.caret(),
+                                        (font, (font * 1.36).round()),
+                                        a,
+                                        false,
+                                        w,
+                                        cx,
+                                    )
+                                }
                             }
                         })
                     },

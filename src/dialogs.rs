@@ -2,27 +2,72 @@ use super::*;
 use view::*;
 
 impl Desk {
-    pub fn import(&mut self, from_final: bool) {
-        let path = if from_final {
-            rfd::FileDialog::new()
-                .set_title("选择 FinalShell 的 conn 目录")
-                .pick_folder()
-        } else {
-            rfd::FileDialog::new()
-                .set_title("选择 OpenSSH config 文件")
-                .pick_file()
-        };
-        if let Some(path) = path {
-            match self.book.import(&path) {
-                Ok(n) => {
-                    self.dismiss();
-                    self.page(Page::All);
-                    self.say(format!("已导入 {n} 台主机，跳过重复地址和无效记录"));
-                    self.save()
-                }
-                Err(e) => self.say(format!("导入失败 · {e}")),
-            }
+    // IFileDialog runs a nested Windows message loop. Never enter it while GPUI
+    // holds the App borrow in a click listener. Only the result returns to the UI.
+    pub fn pick<T: Send + 'static>(
+        &mut self,
+        w: &Window,
+        cx: &mut Cx,
+        choose: impl FnOnce(rfd::FileDialog) -> anyhow::Result<Option<T>> + Send + 'static,
+        apply: impl FnOnce(&mut Desk, T) + 'static,
+    ) {
+        if self.picking {
+            return;
         }
+        self.picking = true;
+        let dialog = rfd::FileDialog::new().set_parent(&native::DialogParent(w));
+        let job = tokio::task::spawn_blocking(move || choose(dialog));
+        cx.spawn(async move |weak, cx| {
+            let result = job.await.map_err(anyhow::Error::from).and_then(|x| x);
+            let _ = weak.update(cx, |d, cx| {
+                d.picking = false;
+                match result {
+                    Ok(Some(v)) => apply(d, v),
+                    Ok(None) => {}
+                    Err(e) => d.say(format!("文件操作失败 · {e}")),
+                }
+                d.ask_trust();
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    pub fn import(&mut self, from_final: bool, w: &Window, cx: &mut Cx) {
+        self.pick(
+            w,
+            cx,
+            move |dialog| {
+                let path = if from_final {
+                    dialog
+                        .set_title("选择 FinalShell 的 conn 目录")
+                        .pick_folder()
+                } else {
+                    dialog.set_title("选择 OpenSSH config 文件").pick_file()
+                };
+                path.as_deref().map(Book::read_import).transpose()
+            },
+            |d, hosts| {
+                let n = d.book.merge(hosts);
+                if d.dialog == Some(Dialog::Import) {
+                    d.dismiss()
+                }
+                d.page(Page::All);
+                d.say(format!("已导入 {n} 台主机，跳过重复地址和无效记录"));
+                if n > 0 {
+                    d.save()
+                }
+            },
+        )
+    }
+    pub fn preview_page(&mut self, path: String, index: u64) {
+        let Some(i) = self.active else { return };
+        if !self.tabs[i].online {
+            self.say("会话已断开，请重新连接");
+            return;
+        }
+        self.open(Dialog::Preview(path.clone(), index));
+        self.edit.set(0, (index + 1).to_string());
+        self.tabs[i].op(Op::Preview(path, index))
     }
     pub fn submit(&mut self, w: &mut Window, _: &mut Cx) {
         let Some(action) = self.dialog.clone() else {
@@ -38,6 +83,15 @@ impl Desk {
                 }
             }
             Dialog::Activity => return,
+            Dialog::Preview(path, _) => {
+                let Some(page) = &self.preview else { return };
+                let pages = preview::count(page.total);
+                match value.parse::<u64>() {
+                    Ok(n) if (1..=pages).contains(&n) => self.preview_page(path, n - 1),
+                    _ => self.warning = format!("页码范围为 1–{pages}"),
+                }
+                return;
+            }
             Dialog::Host(_) => {
                 if let Err(e) = self.submit_host(true) {
                     self.warning = e.to_string()
@@ -147,7 +201,11 @@ impl Desk {
         let mut width = 502.;
         let mut ok = "确认";
         let mut danger = false;
-        let mut content = col().gap(px(12.));
+        let mut content = col().gap(px(if matches!(action, Dialog::Host(..)) {
+            8.
+        } else {
+            12.
+        }));
         let mut footer = row().gap(px(9.));
         let mut headline = "确认操作".to_string();
         match action {
@@ -193,12 +251,34 @@ impl Desk {
             Dialog::Host(id) => {
                 width = 570.;
                 headline = if id == 0 {
-                    "新建 SSH 连接"
+                    "新建连接"
+                } else if self.protocol == Protocol::Rdp {
+                    "编辑 Windows 远程桌面"
                 } else {
                     "编辑 SSH 连接"
                 }
                 .into();
                 ok = "保存并连接";
+                let rdp = self.protocol == Protocol::Rdp;
+                if id == 0 {
+                    content = content.child(
+                        row()
+                            .gap(px(10.))
+                            .child(label("连接类型", SUB, 14.).w(px(78.)))
+                            .child(btn(
+                                "SSH 终端",
+                                if rdp { SUB } else { a },
+                                cx,
+                                |d, _, _| d.choose_protocol(Protocol::Ssh),
+                            ))
+                            .child(btn(
+                                "RDP  Windows 远程桌面",
+                                if rdp { GOLD } else { SUB },
+                                cx,
+                                |d, _, _| d.choose_protocol(Protocol::Rdp),
+                            )),
+                    );
+                }
                 content = content
                     .child(self.form_row("连接名称", NAME, "可选，默认使用主机地址", cx))
                     .child(
@@ -207,85 +287,125 @@ impl Desk {
                             .child(label("主机", SUB, 14.).w(px(76.)))
                             .child(self.field(ADDR, "域名、IPv4 或 IPv6", cx))
                             .child(label("端口", SUB, 13.))
-                            .child(div().w(px(76.)).flex().child(self.field(PORT, "22", cx))),
-                    )
-                    .child(self.form_row("用户名", USER, "登录账号", cx))
-                    .child(
-                        row()
-                            .gap(px(12.))
-                            .child(label("认证方式", SUB, 14.).w(px(76.)))
-                            .child(btn(
-                                "密码",
-                                if self.key_mode { SUB } else { a },
+                            .child(div().w(px(76.)).flex().child(self.field(
+                                PORT,
+                                if rdp { "3389" } else { "22" },
                                 cx,
-                                |d, _, _| {
-                                    if d.key_mode {
-                                        d.key_mode = false;
-                                        d.edit.values[PASS].zeroize();
-                                        d.edit.focus(PASS)
-                                    }
-                                },
-                            ))
-                            .child(btn(
-                                "SSH 私钥",
-                                if self.key_mode { a } else { SUB },
-                                cx,
-                                |d, _, _| {
-                                    if !d.key_mode {
-                                        d.key_mode = true;
-                                        d.edit.values[PASS].zeroize();
-                                        d.edit.focus(KEY)
-                                    }
-                                },
-                            )),
+                            ))),
                     );
-                if self.key_mode {
-                    content = content.child(
-                        row()
-                            .gap(px(12.))
-                            .child(label("私钥文件", SUB, 14.).w(px(76.)))
-                            .child(self.field(KEY, "OpenSSH / PEM 文件路径", cx))
-                            .child(btn("浏览", a, cx, |d, _, _| {
-                                if let Some(path) = rfd::FileDialog::new().pick_file() {
-                                    d.edit.set(KEY, path.display().to_string());
-                                    d.edit.focus(PASS)
-                                }
-                            })),
-                    )
+                if rdp {
+                    content = content
+                        .child(
+                            row()
+                                .gap(px(12.))
+                                .child(label("显示模式", SUB, 14.).w(px(76.)))
+                                .child(btn(
+                                    "系统默认",
+                                    if self.fullscreen { SUB } else { a },
+                                    cx,
+                                    |d, _, _| d.fullscreen = false,
+                                ))
+                                .child(btn(
+                                    "全屏",
+                                    if self.fullscreen { a } else { SUB },
+                                    cx,
+                                    |d, _, _| d.fullscreen = true,
+                                )),
+                        )
+                        .child(
+                            label(
+                                "在系统远程桌面窗口中打开，登录与凭据保存由 Windows 管理。",
+                                SUB,
+                                13.,
+                            )
+                            .ml(px(88.)),
+                        );
+                } else {
+                    content = content
+                        .child(self.form_row("用户名", USER, "登录账号", cx))
+                        .child(
+                            row()
+                                .gap(px(12.))
+                                .child(label("认证方式", SUB, 14.).w(px(76.)))
+                                .child(btn(
+                                    "密码",
+                                    if self.key_mode { SUB } else { a },
+                                    cx,
+                                    |d, _, _| {
+                                        if d.key_mode {
+                                            d.key_mode = false;
+                                            d.edit.values[PASS].zeroize();
+                                            d.edit.focus(PASS)
+                                        }
+                                    },
+                                ))
+                                .child(btn(
+                                    "SSH 私钥",
+                                    if self.key_mode { a } else { SUB },
+                                    cx,
+                                    |d, _, _| {
+                                        if !d.key_mode {
+                                            d.key_mode = true;
+                                            d.edit.values[PASS].zeroize();
+                                            d.edit.focus(KEY)
+                                        }
+                                    },
+                                )),
+                        );
+                    if self.key_mode {
+                        content = content.child(
+                            row()
+                                .gap(px(12.))
+                                .child(label("私钥文件", SUB, 14.).w(px(76.)))
+                                .child(self.field(KEY, "OpenSSH / PEM 文件路径", cx))
+                                .child(btn("浏览", a, cx, |d, w, cx| {
+                                    d.pick(
+                                        w,
+                                        cx,
+                                        |dialog| Ok(dialog.pick_file()),
+                                        |d, path| {
+                                            d.edit.set(KEY, path.display().to_string());
+                                            d.edit.focus(PASS)
+                                        },
+                                    );
+                                })),
+                        )
+                    }
+                    content = content
+                        .child(
+                            self.form_row(
+                                if self.key_mode {
+                                    "私钥口令"
+                                } else {
+                                    "密码"
+                                },
+                                PASS,
+                                if self.remember
+                                    && self
+                                        .book
+                                        .hosts
+                                        .iter()
+                                        .any(|h| h.id == id && !h.secret.is_empty())
+                                {
+                                    "已保存，留空保留原凭据"
+                                } else if self.key_mode {
+                                    "未加密的私钥可留空"
+                                } else {
+                                    "登录密码"
+                                },
+                                cx,
+                            ),
+                        )
+                        .child(
+                            hit(cx, |d, _, _| d.remember = !d.remember)
+                                .ml(px(86.))
+                                .gap(px(8.))
+                                .h(px(23.))
+                                .child(label(if self.remember { "☑" } else { "☐" }, a, 17.))
+                                .child(label("记住凭据，用当前 Windows 账户加密", SUB, 13.)),
+                        );
                 }
                 content = content
-                    .child(
-                        self.form_row(
-                            if self.key_mode {
-                                "私钥口令"
-                            } else {
-                                "密码"
-                            },
-                            PASS,
-                            if self.remember
-                                && self
-                                    .book
-                                    .hosts
-                                    .iter()
-                                    .any(|h| h.id == id && !h.secret.is_empty())
-                            {
-                                "已保存，留空保留原凭据"
-                            } else if self.key_mode {
-                                "未加密的私钥可留空"
-                            } else {
-                                "登录密码"
-                            },
-                            cx,
-                        ),
-                    )
-                    .child(
-                        hit(cx, |d, _, _| d.remember = !d.remember)
-                            .ml(px(86.))
-                            .gap(px(8.))
-                            .h(px(23.))
-                            .child(label(if self.remember { "☑" } else { "☐" }, a, 17.))
-                            .child(label("记住凭据，用当前 Windows 账户加密", SUB, 13.)),
-                    )
                     .child(self.form_row("分组", GROUP, "例如 生产环境", cx))
                     .child(self.form_row("备注", NOTE, "用途或标签", cx));
                 if id > 0 {
@@ -343,8 +463,8 @@ impl Desk {
                 headline = "迁移主机".into();
                 ok = "";
                 content=content.child("导入名称、主机、端口、用户名等连接资料，已存在的相同目标会跳过。密码和密钥内容不迁移。")
-                    .child(btn("选择 FinalShell 的 conn 目录",a,cx,|d,_,_|d.import(true)).h(px(44.)))
-                    .child(btn("选择 OpenSSH 的 config 文件",a,cx,|d,_,_|d.import(false)).h(px(44.)))
+                    .child(btn("选择 FinalShell 的 conn 目录",a,cx,|d,w,cx|d.import(true,w,cx)).h(px(44.)))
+                    .child(btn("选择 OpenSSH 的 config 文件",a,cx,|d,w,cx|d.import(false,w,cx)).h(px(44.)))
             }
             Dialog::Batch => {
                 headline = "批量连接".into();
@@ -430,6 +550,107 @@ impl Desk {
                 .into();
                 content = content.child(row().child(self.field(0, "名称", cx)))
             }
+            Dialog::Preview(path, index) => {
+                width = 864.;
+                headline = "远程文本预览  ·  只读".into();
+                ok = "";
+                let i = self.active.unwrap();
+                let download = path.clone();
+                content = content.child(
+                    row()
+                        .gap(px(8.))
+                        .child(mono(path.clone(), GOLD, 14.).flex_1().truncate())
+                        .child(btn("下载原文件", a, cx, move |d, w, cx| {
+                            d.download(i, download.clone(), w, cx)
+                        })),
+                );
+                if let Some(p) = &self.preview {
+                    let pages = preview::count(p.total);
+                    let n = p.rows.len();
+                    let lines = uniform_list(
+                        ("preview", index as usize),
+                        n,
+                        cx.processor(|d, range: std::ops::Range<usize>, _, _| {
+                            let Some(p) = &d.preview else { return vec![] };
+                            range
+                                .map(|j| row().h(px(21.)).child(mono(p.rows[j].clone(), TEXT, 14.)))
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .size_full();
+                    content = content
+                        .child(
+                            div()
+                                .h(px(306.))
+                                .bg(rgb(DEEP))
+                                .p(px(7.))
+                                .overflow_hidden()
+                                .child(lines),
+                        )
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(mono(
+                                    format!(
+                                        "UTF-8   {}   ·   第 {} / {} 页",
+                                        remote::human(p.total),
+                                        index + 1,
+                                        pages
+                                    ),
+                                    SUB,
+                                    14.,
+                                ))
+                                .child(space())
+                                .child(label(
+                                    "每页 64 KiB  ·  滚轮浏览  ·  PgUp / PgDn 翻页",
+                                    DIM,
+                                    13.,
+                                )),
+                        );
+                    for (label, to) in [
+                        ("首页", 0),
+                        ("上一页", index.saturating_sub(1)),
+                        ("下一页", (index + 1).min(pages - 1)),
+                        ("末页", pages - 1),
+                    ] {
+                        let p = path.clone();
+                        footer = footer.child(btn(
+                            label,
+                            if to == index { DIM } else { a },
+                            cx,
+                            move |d, _, _| {
+                                if to != index {
+                                    d.preview_page(p.clone(), to)
+                                }
+                            },
+                        ))
+                    }
+                    footer = footer
+                        .child(
+                            div()
+                                .flex()
+                                .w(px(78.))
+                                .child(self.field(0, "页码", cx).h(px(32.))),
+                        )
+                        .child(btn("跳转", GOLD, cx, Self::submit))
+                        .child(btn("复制本页", SUB, cx, |d, _, cx| {
+                            if let Some(p) = &d.preview {
+                                cx.write_to_clipboard(ClipboardItem::new_string(p.text.clone()));
+                                d.say("已复制本页原文")
+                            }
+                        }));
+                } else if self.warning.is_empty() {
+                    content = content
+                        .child(
+                            row()
+                                .h(px(306.))
+                                .bg(rgb(DEEP))
+                                .justify_center()
+                                .child(label("正在读取远端页面…", SUB, 14.)),
+                        )
+                        .child(mono(format!("第 {} 页", index + 1), DIM, 14.))
+                }
+            }
             Dialog::Edit(path) => {
                 width = 820.;
                 headline = "远程文本编辑".into();
@@ -511,7 +732,16 @@ impl Desk {
         if !matches!(self.dialog, Some(Dialog::Host(_))) {
             footer = footer.child(space())
         }
-        footer = footer.child(btn("取消", SUB, cx, |d, _, _| d.cancel()));
+        footer = footer.child(btn(
+            if matches!(self.dialog, Some(Dialog::Preview(..))) {
+                "关闭"
+            } else {
+                "取消"
+            },
+            SUB,
+            cx,
+            |d, _, _| d.cancel(),
+        ));
         if !ok.is_empty() {
             footer = footer.child(primary(ok, if danger { RED } else { a }, cx, Self::submit))
         }

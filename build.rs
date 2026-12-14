@@ -6,7 +6,7 @@ fn main() {
             .set_manifest_file("assets/app.manifest")
             .set_icon("assets/px.ico")
             .set("ProductName", "PX Shell")
-            .set("FileDescription", "PX Shell · SSH & SFTP")
+            .set("FileDescription", "PX Shell · SSH · SFTP · RDP")
             .compile()
             .expect("Windows resource compiler");
     }

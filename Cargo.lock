@@ -4202,21 +4202,24 @@ dependencies = [
 
 [[package]]
 name = "px-shell"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "gpui",
  "image",
  "portable-pty",
+ "raw-window-handle",
  "rfd",
  "russh",
  "russh-sftp",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "unicode-width",
  "vt100",
+ "windows-sys 0.61.2",
  "winresource",
  "zeroize",
 ]

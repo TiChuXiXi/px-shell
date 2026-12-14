@@ -243,11 +243,36 @@ impl Desk {
                 .child(label("─", SUB, 15.)),
         )
         .child(
-            hit(cx, |_, w, _| w.zoom_window())
+            hit(cx, |_, w, _| native::toggle_maximize(w))
                 .w(px(45.))
                 .h_full()
                 .justify_center()
-                .child(div().size(px(12.)).border_1().border_color(rgb(SUB))),
+                .child(if w.is_maximized() {
+                    div()
+                        .relative()
+                        .size(px(13.))
+                        .child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .top_0()
+                                .size(px(10.))
+                                .border_1()
+                                .border_color(rgb(SUB)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .bottom_0()
+                                .bg(rgb(DEEP))
+                                .size(px(10.))
+                                .border_1()
+                                .border_color(rgb(SUB)),
+                        )
+                } else {
+                    div().size(px(12.)).border_1().border_color(rgb(SUB))
+                }),
         )
         .child(
             hit(cx, |d, w, _| {
@@ -333,7 +358,7 @@ impl Desk {
                     .pt(px(20.))
                     .gap(px(4.))
                     .child(
-                        primary("＋   新建 SSH 连接", a, cx, |d, _, _| d.new_host())
+                        primary("＋   新建连接", a, cx, |d, _, _| d.new_host())
                             .h(px(42.))
                             .mb(px(11.)),
                     )
@@ -431,7 +456,7 @@ impl Desk {
                     .bg(rgba(0x161831dc))
                     .rounded(px(3.))
                     .child(dot(self.accent()))
-                    .child(mono("SSH  /  SFTP", TEXT, 13.))
+                    .child(mono("SSH  /  SFTP  /  RDP", TEXT, 13.))
                     .child(label("远程工作台", TEXT, 13.)),
             )
             .child(
@@ -468,9 +493,123 @@ impl Desk {
         }
         sky
     }
+    fn host_line(&self, h: &Host, cx: &Cx) -> Div {
+        let a = self.accent();
+        let id = h.id;
+        let connected = self
+            .tabs
+            .iter()
+            .any(|t| t.online && t.host.as_ref().is_some_and(|x| x.id == id));
+        let mut line = row()
+            .w_full()
+            .h(px(67.))
+            .flex_shrink_0()
+            .px(px(13.))
+            .border_b_1()
+            .border_color(rgb(0x2b3150))
+            .gap(px(10.));
+        line = line
+            .child(
+                hit(cx, move |d, _, _| {
+                    if let Some(x) = d.book.hosts.iter_mut().find(|x| x.id == id) {
+                        x.favorite = !x.favorite;
+                        d.save()
+                    }
+                })
+                .size(px(29.))
+                .justify_center()
+                .child(
+                    self.icon("star", 16.)
+                        .opacity(if h.favorite { 1. } else { 0.24 }),
+                ),
+            )
+            .child(
+                row()
+                    .id(("host", id as usize))
+                    .cursor_pointer()
+                    .rounded(px(4.))
+                    .when(self.selected_host == Some(id), |r| r.bg(rgb(0x343e60)))
+                    .hover(|r| r.bg(rgb(HOVER)))
+                    .on_click(cx.listener(move |d, e: &ClickEvent, _, cx| {
+                        let open = e.click_count() == 2 && d.selected_host == Some(id);
+                        d.selected_host = Some(id);
+                        d.edit.blur();
+                        if open {
+                            d.connect(id)
+                        }
+                        cx.stop_propagation();
+                        cx.notify()
+                    }))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(55.))
+                    .gap(px(11.))
+                    .px(px(7.))
+                    .child(self.icon("server", 20.))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                row()
+                                    .gap(px(8.))
+                                    .when(h.protocol == Protocol::Rdp, |s| {
+                                        s.child(mono("RDP", GOLD, 12.).px(px(5.)).bg(rgb(BG)))
+                                    })
+                                    .child(title(h.name.clone()).truncate())
+                                    .when(connected, |s| s.child(dot(MINT))),
+                            )
+                            .child(mono(h.target(), SUB, 13.).truncate()),
+                    )
+                    .child(
+                        col()
+                            .w(relative(0.29))
+                            .min_w_0()
+                            .child(label(h.group.clone(), GOLD, 13.).truncate())
+                            .child(
+                                label(
+                                    if h.note.is_empty() {
+                                        if h.protocol == Protocol::Rdp {
+                                            "Windows 远程桌面".into()
+                                        } else if h.key.is_empty() {
+                                            "密码登录".into()
+                                        } else {
+                                            "私钥登录".into()
+                                        }
+                                    } else {
+                                        h.note.clone()
+                                    },
+                                    DIM,
+                                    12.,
+                                )
+                                .truncate(),
+                            ),
+                    )
+                    .child(
+                        label(
+                            if connected {
+                                "已连接".into()
+                            } else {
+                                age(h.last)
+                            },
+                            if connected { MINT } else { DIM },
+                            13.,
+                        )
+                        .w(px(79.)),
+                    ),
+            )
+            .child(text_btn("编辑", SUB, cx, move |d, _, _| {
+                if let Some(h) = d.host(id) {
+                    d.form(h)
+                }
+            }))
+            .child(btn("连接  ›", a, cx, move |d, _, _| d.connect(id)));
+        line
+    }
     fn library(&self, w: &Window, cx: &Cx) -> Div {
         let a = self.accent();
-        let hits = self.visible();
+        let hits = self.visible_indices();
+        let count = hits.len();
         let heading = if !self.group.is_empty() {
             self.group.clone()
         } else {
@@ -489,7 +628,7 @@ impl Desk {
                 cx,
             ))
         }
-        let mut list = col().id("hosts").min_h_0().flex_1().overflow_y_scroll();
+        let mut list = col().min_h_0().flex_1();
         if hits.is_empty() {
             list = list
                 .justify_center()
@@ -503,7 +642,7 @@ impl Desk {
                 }))
                 .child(label(
                     if empty {
-                        "保存连接后，点击主机就能打开远程终端。"
+                        "单击选中主机，双击或按右侧「连接」打开会话。"
                     } else {
                         "试试其他名称、地址或分组。"
                     },
@@ -514,102 +653,25 @@ impl Desk {
                     row()
                         .gap(px(12.))
                         .pt(px(6.))
-                        .child(btn("新建 SSH 连接", a, cx, |d, _, _| d.new_host()))
-                        .child(btn("从 FinalShell 导入", GOLD, cx, |d, _, _| {
-                            d.import(true)
+                        .child(btn("新建连接", a, cx, |d, _, _| d.new_host()))
+                        .child(btn("从 FinalShell 导入", GOLD, cx, |d, w, cx| {
+                            d.import(true, w, cx)
                         })),
                 );
         }
-        for h in &hits {
-            let id = h.id;
-            let connected = self
-                .tabs
-                .iter()
-                .any(|t| t.online && t.host.as_ref().is_some_and(|x| x.id == id));
-            let mut line = row()
-                .h(px(67.))
-                .flex_shrink_0()
-                .px(px(13.))
-                .border_b_1()
-                .border_color(rgb(0x2b3150))
-                .gap(px(10.));
-            line = line
-                .child(
-                    hit(cx, move |d, _, _| {
-                        if let Some(x) = d.book.hosts.iter_mut().find(|x| x.id == id) {
-                            x.favorite = !x.favorite;
-                            d.save()
-                        }
-                    })
-                    .size(px(29.))
-                    .justify_center()
-                    .child(
-                        self.icon("star", 16.)
-                            .opacity(if h.favorite { 1. } else { 0.24 }),
-                    ),
+        if count > 0 {
+            list = list.child(
+                uniform_list(
+                    "hosts",
+                    count,
+                    cx.processor(move |d, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|ix| d.host_line(&d.book.hosts[hits[ix]], cx))
+                            .collect::<Vec<_>>()
+                    }),
                 )
-                .child(
-                    hit(cx, move |d, _, _| d.connect(id))
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(55.))
-                        .gap(px(11.))
-                        .px(px(7.))
-                        .child(self.icon("server", 20.))
-                        .child(
-                            col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    row()
-                                        .gap(px(8.))
-                                        .child(title(h.name.clone()).truncate())
-                                        .when(connected, |s| s.child(dot(MINT))),
-                                )
-                                .child(mono(h.target(), SUB, 13.).truncate()),
-                        )
-                        .child(
-                            col()
-                                .w(relative(0.29))
-                                .min_w_0()
-                                .child(label(h.group.clone(), GOLD, 13.).truncate())
-                                .child(
-                                    label(
-                                        if h.note.is_empty() {
-                                            if h.key.is_empty() {
-                                                "密码登录".into()
-                                            } else {
-                                                "私钥登录".into()
-                                            }
-                                        } else {
-                                            h.note.clone()
-                                        },
-                                        DIM,
-                                        12.,
-                                    )
-                                    .truncate(),
-                                ),
-                        )
-                        .child(
-                            label(
-                                if connected {
-                                    "已连接".into()
-                                } else {
-                                    age(h.last)
-                                },
-                                if connected { MINT } else { DIM },
-                                13.,
-                            )
-                            .w(px(79.)),
-                        ),
-                )
-                .child(text_btn("编辑", SUB, cx, move |d, _, _| {
-                    if let Some(h) = d.host(id) {
-                        d.form(h)
-                    }
-                }))
-                .child(btn("连接  ›", a, cx, move |d, _, _| d.connect(id)));
-            list = list.child(line)
+                .size_full(),
+            )
         }
         body.child(
             row()
@@ -619,7 +681,7 @@ impl Desk {
                 .child(
                     self.field(
                         SEARCH,
-                        "检索主机 / 分组，或输入 user@host:port    Ctrl+K",
+                        "搜索主机，或输入 user@host:port、rdp://host    Ctrl+K",
                         cx,
                     )
                     .h(px(42.)),
@@ -638,7 +700,11 @@ impl Desk {
                         .gap(px(10.))
                         .child(self.icon("folder", 18.))
                         .child(title(heading).truncate())
-                        .child(mono(format!("{:02}", hits.len()), DIM, 15.))
+                        .child(mono(format!("{count:02}"), DIM, 15.))
+                        .when(
+                            count > 0 && f32::from(w.viewport_size().width) > 1090.,
+                            |s| s.child(label("单击选中 · 双击连接", DIM, 12.)),
+                        )
                         .child(space())
                         .child(text_btn("批量连接", SUB, cx, |d, _, _| {
                             d.batch.clear();
@@ -850,7 +916,11 @@ impl Render for Desk {
                     ))
                     .child(space())
                     .child(label(status, DIM, 12.))
-                    .child(mono("  PX SHELL  v0.1.0", SUB, 12.)),
+                    .child(mono(
+                        concat!("  PX SHELL  v", env!("CARGO_PKG_VERSION")),
+                        SUB,
+                        12.,
+                    )),
             )
             .when_some(self.dialog.clone(), |s, d| s.child(self.modal(d, cx)))
             .when(!self.toast.is_empty(), |s| {
@@ -867,6 +937,9 @@ impl Render for Desk {
                         .max_w(px(640.))
                         .child(self.toast.clone()),
                 )
+            })
+            .when(self.picking, |s| {
+                s.child(div().absolute().inset_0().occlude().bg(rgba(0x080a1966)))
             })
             .child(self.input_handler(cx))
     }

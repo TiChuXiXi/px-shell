@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod dialogs;
 mod input;
+mod native;
+mod preview;
 mod remote;
 mod sessions;
 mod store;
@@ -15,7 +17,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use store::{Book, Host, now};
+use store::{Book, Host, Protocol, now};
 use terminal::Terminal;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -52,6 +54,7 @@ enum Dialog {
     Rename(String),
     Remove(String, bool),
     Edit(String),
+    Preview(String, u64),
     Paste(String),
     Close(usize),
     Quit,
@@ -110,6 +113,8 @@ struct Desk {
     focus: FocusHandle,
     book: Book,
     read_only: bool,
+    picking: bool,
+    selected_host: Option<u64>,
     images: HashMap<&'static str, Arc<RenderImage>>,
     receiver: Bus,
     seq: usize,
@@ -120,9 +125,12 @@ struct Desk {
     filter: String,
     dialog: Option<Dialog>,
     edit: Editor,
+    protocol: Protocol,
+    fullscreen: bool,
     remember: bool,
     key_mode: bool,
     original: String,
+    preview: Option<preview::Preview>,
     trust: VecDeque<Question>,
     toast: String,
     until: Instant,
@@ -172,7 +180,8 @@ impl Desk {
                         if hide {
                             this.toast.clear()
                         }
-                        if hide
+                        if this.edit.clear_stale_mark()
+                            || hide
                             || (this.active.is_none()
                                 && this.book.motion
                                 && this.page == Page::All
@@ -195,6 +204,8 @@ impl Desk {
             focus,
             book: load.unwrap_or_default(),
             read_only,
+            picking: false,
+            selected_host: None,
             images: view::images(),
             receiver: sender,
             seq: 0,
@@ -205,9 +216,12 @@ impl Desk {
             filter: String::new(),
             dialog: None,
             edit: Editor::default(),
+            protocol: Protocol::Ssh,
+            fullscreen: false,
             remember: false,
             key_mode: false,
             original: String::new(),
+            preview: None,
             trust: VecDeque::new(),
             toast: String::new(),
             until: Instant::now(),
@@ -219,6 +233,9 @@ impl Desk {
             drag_height: None,
             tab_first: 0,
         };
+        if !native::install(w) {
+            desk.say("无法初始化 Windows 输入法适配")
+        }
         if read_only {
             desk.say("主机簿读取失败，为保护原文件，本次不写入配置")
         }
@@ -264,6 +281,9 @@ impl Desk {
             Event::Closed(s) => {
                 t.online = false;
                 t.error = s;
+                if self.active == Some(idx) && matches!(self.dialog, Some(Dialog::Preview(..))) {
+                    self.warning = "会话已断开，请重新连接".into();
+                }
                 self.trust.retain(|q| q.0 != id);
                 if matches!(self.dialog,Some(Dialog::Trust(i,_)) if i==id) {
                     self.dismiss()
@@ -283,7 +303,19 @@ impl Desk {
                     t.record(s.clone())
                 }
                 if done && self.active == Some(idx) {
+                    if s == "SFTP 未连接" && matches!(self.dialog, Some(Dialog::Preview(..))) {
+                        self.warning = s.clone();
+                    }
                     self.say(s)
+                }
+            }
+            Event::Preview(path, index, result) => {
+                t.file_status.clear();
+                if self.active == Some(idx) && self.dialog == Some(Dialog::Preview(path, index)) {
+                    match result {
+                        Ok(page) => self.preview = Some(page),
+                        Err(e) => self.warning = e,
+                    }
                 }
             }
             Event::Document(name, data) => {
@@ -310,7 +342,8 @@ impl Desk {
         }
     }
     fn ask_trust(&mut self) {
-        if self.dialog.is_none()
+        if !self.picking
+            && self.dialog.is_none()
             && let Some((id, fp, _)) = self.trust.front()
         {
             self.open(Dialog::Trust(*id, fp.clone()));
@@ -346,9 +379,11 @@ impl Desk {
     fn open(&mut self, d: Dialog) {
         self.edit.clear_form();
         self.warning.clear();
+        self.preview = None;
         self.dialog = Some(d);
     }
     fn dismiss(&mut self) {
+        self.preview = None;
         self.dialog = None;
         self.warning.clear();
         self.edit.clear_form();
@@ -377,6 +412,7 @@ impl Desk {
     }
     fn page(&mut self, page: Page) {
         self.switch(None);
+        self.selected_host = None;
         self.page = page;
         self.group.clear();
         self.edit.values[SEARCH].clear();
@@ -442,10 +478,12 @@ impl Desk {
     }
     fn form(&mut self, h: Host) {
         self.open(Dialog::Host(h.id));
+        self.protocol = h.protocol;
+        self.fullscreen = h.fullscreen;
         self.key_mode = !h.key.is_empty();
         self.remember = !h.secret.is_empty();
         let pass = String::new();
-        let first = if h.address.is_empty() {
+        let first = if h.address.is_empty() || h.protocol == Protocol::Rdp {
             ADDR
         } else if h.id == 0 {
             USER
@@ -469,6 +507,18 @@ impl Desk {
         }
         self.edit.focus(first)
     }
+    fn choose_protocol(&mut self, p: Protocol) {
+        if self.protocol == p {
+            return;
+        }
+        if self.edit.values[PORT].is_empty()
+            || self.edit.values[PORT] == self.protocol.port().to_string()
+        {
+            self.edit.set(PORT, p.port().to_string())
+        }
+        self.protocol = p;
+        self.edit.focus(ADDR);
+    }
     fn new_host(&mut self) {
         self.form(Host {
             user: "root".into(),
@@ -483,6 +533,20 @@ impl Desk {
     }
     fn connect(&mut self, id: u64) {
         if let Some(h) = self.host(id) {
+            if h.protocol == Protocol::Rdp {
+                match native::open_desktop(&h) {
+                    Ok(()) => {
+                        if let Some(x) = self.book.hosts.iter_mut().find(|x| x.id == id) {
+                            x.last = now();
+                            x.visits = x.visits.saturating_add(1);
+                        }
+                        self.say("已打开 Windows 远程桌面");
+                        self.save()
+                    }
+                    Err(e) => self.say(format!("无法打开远程桌面 · {e}")),
+                }
+                return;
+            }
             match h.unlock() {
                 Ok(secret) if !secret.is_empty() || !h.key.is_empty() => {
                     let pin = self.book.trusted.get(&h.endpoint()).cloned();
@@ -500,12 +564,13 @@ impl Desk {
     fn quick(&mut self) {
         let q = self.edit.values[SEARCH].trim();
         let hits = self.visible();
+        let explicit = q.contains('@') || q.contains("://");
         if !q.is_empty()
             && let Some(h) = hits
                 .iter()
                 .find(|h| h.name.eq_ignore_ascii_case(q) || h.target().eq_ignore_ascii_case(q))
                 .or_else(|| {
-                    if hits.len() == 1 && !q.contains('@') {
+                    if hits.len() == 1 && !explicit {
                         hits.first()
                     } else {
                         None
@@ -515,8 +580,8 @@ impl Desk {
             self.connect(h.id);
             return;
         }
-        if !q.is_empty() && hits.len() > 1 && !q.contains('@') {
-            self.say("找到多个结果，请点击目标主机");
+        if !q.is_empty() && hits.len() > 1 && !explicit {
+            self.say("找到多个结果，请双击目标主机");
             return;
         }
         if q.is_empty() {
@@ -535,7 +600,14 @@ impl Desk {
         let v = &self.edit.values;
         let mut h = self.host(id).unwrap_or_default();
         h.address = v[ADDR].trim().into();
-        h.user = v[USER].trim().into();
+        h.protocol = self.protocol;
+        let rdp = h.protocol == Protocol::Rdp;
+        h.fullscreen = rdp && self.fullscreen;
+        h.user = if rdp {
+            String::new()
+        } else {
+            v[USER].trim().into()
+        };
         h.port = v[PORT]
             .trim()
             .parse()
@@ -551,12 +623,22 @@ impl Desk {
             v[GROUP].trim().into()
         };
         h.note = v[NOTE].trim().into();
-        h.key = if self.key_mode {
+        h.key = if !rdp && self.key_mode {
             v[KEY].trim().to_string()
         } else {
             String::new()
         };
         h.validate()?;
+        if rdp {
+            let id = self.book.put(h);
+            self.dismiss();
+            self.page(Page::All);
+            self.save();
+            if connect {
+                self.connect(id)
+            }
+            return Ok(());
+        }
         anyhow::ensure!(!self.key_mode || !h.key.is_empty(), "请选择私钥");
         let mut secret = Zeroizing::new(v[PASS].clone());
         if self.remember && secret.is_empty() && !h.secret.is_empty() {
@@ -581,12 +663,19 @@ impl Desk {
         Ok(())
     }
     fn visible(&self) -> Vec<&Host> {
+        self.visible_indices()
+            .into_iter()
+            .map(|i| &self.book.hosts[i])
+            .collect()
+    }
+    fn visible_indices(&self) -> Vec<usize> {
         let q = self.edit.values[SEARCH].trim().to_lowercase();
         let mut list: Vec<_> = self
             .book
             .hosts
             .iter()
-            .filter(|h| {
+            .enumerate()
+            .filter(|(_, h)| {
                 (self.group.is_empty() || self.group == h.group)
                     && (self.page != Page::Stars || h.favorite)
                     && (self.page != Page::Recent || h.last != 0)
@@ -595,8 +684,10 @@ impl Desk {
                             .iter()
                             .any(|x| x.to_lowercase().contains(&q)))
             })
+            .map(|(i, _)| i)
             .collect();
-        list.sort_by_key(|h| {
+        list.sort_by_key(|&i| {
+            let h = &self.book.hosts[i];
             std::cmp::Reverse((self.page != Page::Recent && h.favorite, h.last, h.id))
         });
         list
