@@ -13,6 +13,7 @@ root.mkdir(exist_ok=True)
 for folder in ('config','backups','logs','www'):
     (root/folder).mkdir(exist_ok=True)
 (root/'config'/'app.toml').write_text('[server]\nname = "Sky Station"\nport = 8080\n\n[logs]\nlevel = "info"\n',encoding='utf-8')
+(root/'.profile').write_text('# hidden fixture file\n',encoding='utf-8')
 (root/'status.txt').write_text('PX Shell test file. UTF-8. Hello world!\n',encoding='utf-8')
 (root/'welcome.md').write_text('# Hello, pilot!\n\nWelcome to the floating islands.\n',encoding='utf-8')
 def key(name):
@@ -30,10 +31,13 @@ tick=0
 async def session(p):
     global tick
     if p.command:
+        if 'du -kx' in p.command:
+            p.stdout.write('20971520\t/usr\n16777216\t/var\n8388608\t/home\n4194304\t/opt\n50331648\t/\n')
+            p.exit(0);return
         if '/proc/stat' not in p.command:
             p.exit(1);return
         tick+=1
-        p.stdout.write(f'{5000+tick*300} {3500+tick*215+int(40*math.sin(tick))}\n8388608 {5203000+int(910000*math.sin(tick/2))}\n48\n{343434+432130*tick} {555000+114200*tick}\n{1157820+tick*3}\n0.32 0.24 0.18\nCOMMAND %CPU %MEM\nnginx 4.2 1.8\npostgres 3.1 8.6\nnode 2.7 2.2\nredis-server 1.1 0.9\nsshd 0.4 0.8\nsystemd 0.1 0.2\n')
+        p.stdout.write(f'{5000+tick*300} {3500+tick*215+int(40*math.sin(tick))}\n8388608 {5203000+int(910000*math.sin(tick/2))}\n104857600 50331648\n{343434+432130*tick} {555000+114200*tick}\n{1157820+tick*3}\n0.32 0.24 0.18\nCOMMAND %CPU %MEM\nnginx 4.2 1.8\npostgres 3.1 8.6\nnode 2.7 2.2\nredis-server 1.1 0.9\nsshd 0.4 0.8\nsystemd 0.1 0.2\n')
         p.exit(0);return
     p.stdout.write('\x1b[1;36m  ╭─────────────────────────────────────╮\n  │  SKY STATION   /   SSH LAB          │\n  ╰─────────────────────────────────────╯\x1b[0m\n\n  Welcome to \x1b[1;33mPX Shell\x1b[0m   ·   local SSH demonstration\n  \x1b[90mLinux 6.8   x86_64    /    SFTP ready\x1b[0m\n\n')
     prompt=True

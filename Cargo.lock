@@ -4202,12 +4202,13 @@ dependencies = [
 
 [[package]]
 name = "px-shell"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "gpui",
  "image",
+ "memchr",
  "portable-pty",
  "raw-window-handle",
  "rfd",

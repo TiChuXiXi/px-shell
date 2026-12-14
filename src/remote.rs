@@ -23,12 +23,14 @@ pub enum Control {
     Size(u16, u16),
     File(Op),
     Monitor(bool),
+    DiskUsage,
 }
 #[derive(Clone, Debug)]
 pub enum Op {
     List(String),
     Read(String),
     Preview(String, u64),
+    Search(Option<crate::preview::Search>),
     Write(String, String, String),
     Upload(PathBuf, String),
     Download(String, PathBuf),
@@ -47,6 +49,8 @@ pub struct Stats {
     pub cpu: u64,
     pub mem: u64,
     pub disk: u64,
+    pub disk_used: u64,
+    pub disk_total: u64,
     pub down: u64,
     pub up: u64,
     pub ms: u128,
@@ -55,7 +59,13 @@ pub struct Stats {
     pub total_mb: u64,
     pub load: String,
 }
+#[derive(Debug)]
+pub struct DiskUsage {
+    pub directories: Vec<(String, u64)>,
+    pub partial: bool,
+}
 pub enum Event {
+    DiskUsage(Result<DiskUsage, String>),
     Trust(String, oneshot::Sender<bool>),
     Online,
     Output(Vec<u8>),
@@ -64,6 +74,7 @@ pub enum Event {
     Document(String, String),
     Preview(String, u64, Result<crate::preview::Preview, String>),
     FileStatus(String, bool),
+    Matches(u64, Result<crate::preview::Batch, String>),
     Sample(Stats),
     MonitorError(String),
 }
@@ -74,9 +85,9 @@ type Rx = mpsc::UnboundedReceiver<Control>;
 #[path = "loopback.rs"]
 mod loopback;
 #[derive(Clone)]
-struct Link(usize, Bus);
+pub(crate) struct Link(usize, Bus);
 impl Link {
-    async fn send(&self, e: Event) {
+    pub(crate) async fn send(&self, e: Event) {
         let _ = self.1.send((self.0, e)).await;
     }
 }
@@ -208,7 +219,28 @@ async fn connect(link: Link, login: Login, mut rx: Rx) -> Result<()> {
         if let Err(e) = list(&ftp, &link, &mut path, ".").await {
             link.send(Event::FileStatus(format!("{e:#}"), true)).await
         }
-        while let Some(op) = jobs.recv().await {
+        // Poll a cancellable search alongside normal SFTP operations. Dropping
+        // the session, closing the reader or starting another query stops it.
+        let mut search: std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> =
+            Box::pin(std::future::pending());
+        loop {
+            let op = tokio::select! {
+                _=&mut search=>{search=Box::pin(std::future::pending());continue}
+                next=jobs.recv()=>match next{Some(op)=>op,None=>break},
+            };
+            if let Op::Search(request) = op {
+                let ftp = &ftp;
+                let link = &link;
+                search = Box::pin(async move {
+                    if let Some(request) = request {
+                        let id = request.id;
+                        if let Err(e) = crate::preview::scan(ftp, request, link).await {
+                            link.send(Event::Matches(id, Err(format!("{e:#}")))).await;
+                        }
+                    }
+                });
+                continue;
+            }
             if let Err(e) = operate(&ftp, &link, &mut path, op).await {
                 link.send(Event::FileStatus(format!("操作失败 · {e:#}"), true))
                     .await
@@ -224,11 +256,23 @@ async fn connect(link: Link, login: Login, mut rx: Rx) -> Result<()> {
         std::future::pending::<()>().await;
     };
     let stats = observe(&ssh, &link, watch);
-    tokio::pin!(files, stats);
+    let (scan, mut requests) = mpsc::channel::<()>(1);
+    let disk = async {
+        while requests.recv().await.is_some() {
+            let result = timeout(Duration::from_secs(45), disk_usage(&ssh))
+                .await
+                .context("目录统计超时")
+                .and_then(|x| x)
+                .map_err(|e| format!("{e:#}"));
+            link.send(Event::DiskUsage(result)).await;
+        }
+    };
+    tokio::pin!(files, stats, disk);
     loop {
         tokio::select! {
             _=&mut files,if replies>=2 => unreachable!(),
             _=&mut stats,if replies>=2 => unreachable!(),
+            _=&mut disk,if replies>=2 => unreachable!(),
             event=shell.wait()=>match event{
                 Some(ChannelMsg::Data{data})|Some(ChannelMsg::ExtendedData{data,..})=>link.send(Event::Output(data.to_vec())).await,
                 Some(ChannelMsg::Success)=>{replies+=1;if replies==2{link.send(Event::Online).await}}
@@ -240,6 +284,7 @@ async fn connect(link: Link, login: Login, mut rx: Rx) -> Result<()> {
                 Some(Control::Input(buf))=>shell.data_bytes(buf).await?,
                 Some(Control::Size(w,h))=>shell.window_change(w.into(),h.into(),0,0).await?,
                 Some(Control::File(op))=>{if ops.send(op).is_err(){link.send(Event::FileStatus("SFTP 未连接".into(),true)).await}},
+                Some(Control::DiskUsage)=>{let _=scan.try_send(());},
                 Some(Control::Monitor(on))=>{let _=enabled.send(on);},
                 None=>break
             }
@@ -341,6 +386,7 @@ async fn copy<R: AsyncReadExt + Unpin, W: AsyncWriteExt + Unpin>(
 }
 async fn operate(ftp: &SftpSession, link: &Link, path: &mut String, op: Op) -> Result<()> {
     match op {
+        Op::Search(_) => unreachable!("handled by SFTP worker"),
         Op::List(next) => return list(ftp, link, path, &next).await,
         Op::Preview(name, page) => {
             let result = crate::preview::read(ftp, &name, page)
@@ -423,9 +469,9 @@ async fn operate(ftp: &SftpSession, link: &Link, path: &mut String, op: Op) -> R
 
 // One read-only exec channel per sample. No path, terminal text or user input is interpolated.
 const SAMPLE: &str = r#"LC_ALL=C; export LC_ALL
-awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9,$5+$6}' /proc/stat
+awk '/^cpu /{printf "%.0f %.0f\n",$2+$3+$4+$5+$6+$7+$8+$9,$5+$6}' /proc/stat
 awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{print t,a}' /proc/meminfo
-df -Pk / | awk 'NR==2{gsub("%","",$5);print $5}'
+df -Pk / | awk 'NR==2{print $2,$3}'
 awk 'NR>2 && $1!="lo:"{r+=$2;t+=$10}END{printf "%.0f %.0f\n",r,t}' /proc/net/dev
 cut -d. -f1 /proc/uptime
 cut -d' ' -f1-3 /proc/loadavg
@@ -445,7 +491,8 @@ fn parse_stats(raw: &str, prev: &mut Counters, seconds: f64) -> Result<Stats> {
         .flat_map(str::split_whitespace)
         .map(str::parse::<u64>);
     let mut next = || -> Result<u64> { Ok(values.next().context("缺少 Linux 系统指标")??) };
-    let (total, idle, mem, avail, disk, rx, tx, uptime) = (
+    let (total, idle, mem, avail, disk_total, disk_used, rx, tx, uptime) = (
+        next()?,
         next()?,
         next()?,
         next()?,
@@ -468,7 +515,9 @@ fn parse_stats(raw: &str, prev: &mut Counters, seconds: f64) -> Result<Stats> {
     let s = Stats {
         cpu,
         mem: 100u64.saturating_sub(avail.saturating_mul(100) / mem),
-        disk: disk.min(100),
+        disk: percent(disk_used, disk_total),
+        disk_used: disk_used.saturating_mul(1024),
+        disk_total: disk_total.saturating_mul(1024),
         down: rate(rx, prev.rx),
         up: rate(tx, prev.tx),
         ms: 0,
@@ -485,6 +534,57 @@ fn parse_stats(raw: &str, prev: &mut Counters, seconds: f64) -> Result<Stats> {
     };
     Ok(s)
 }
+pub fn percent(used: u64, total: u64) -> u64 {
+    if total == 0 {
+        return 0;
+    }
+    ((u128::from(used) * 100 + u128::from(total) / 2) / u128::from(total)).min(100) as u64
+}
+fn parse_disk(raw: &str, partial: bool) -> Result<DiskUsage> {
+    let mut directories: Vec<_> = raw
+        .lines()
+        .filter_map(|line| {
+            let (n, name) = line.split_once(char::is_whitespace)?;
+            let name = name.trim_start();
+            let base = name.strip_prefix('/')?;
+            if base.is_empty() || base.contains('/') || base.contains(char::is_control) {
+                return None;
+            }
+            Some((name.to_owned(), n.parse::<u64>().ok()?.checked_mul(1024)?))
+        })
+        .collect();
+    ensure!(
+        !directories.is_empty(),
+        "没有可用的目录统计，请检查 du 支持和读取权限"
+    );
+    directories.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+    Ok(DiskUsage {
+        directories,
+        partial,
+    })
+}
+// Only on request, stay on the root filesystem. The scan uses its own channel.
+async fn disk_usage(ssh: &Client) -> Result<DiskUsage> {
+    let mut channel = ssh.channel_open_session().await?;
+    channel.exec(true,"LC_ALL=C; export LC_ALL; if command -v timeout >/dev/null; then timeout 40 du -kx -d 1 /; else du -kx -d 1 /; fi").await?;
+    let mut data = Vec::new();
+    let mut partial = false;
+    while let Some(msg) = channel.wait().await {
+        match msg {
+            ChannelMsg::Data { data: buf } => {
+                ensure!(data.len() + buf.len() <= 1024 * 1024, "目录列表过大");
+                data.extend_from_slice(&buf);
+            }
+            ChannelMsg::ExtendedData { .. } => partial = true,
+            ChannelMsg::ExitStatus { exit_status } => partial |= exit_status != 0,
+            ChannelMsg::Failure => bail!("服务器禁止目录统计"),
+            ChannelMsg::Close => break,
+            _ => {}
+        }
+    }
+    parse_disk(&String::from_utf8_lossy(&data), partial)
+}
+
 async fn sample(ssh: &Client) -> Result<String> {
     let mut ch = ssh.channel_open_session().await?;
     ch.exec(true, SAMPLE).await?;
@@ -582,18 +682,29 @@ mod tests {
     fn stats_delta() {
         let mut last = Counters::default();
         let _ = parse_stats(
-            "100 10\n1024 512\n40\n10 30\n70\n0 0 0\nheader\nx",
+            "100 10\n1024 512\n100 40\n10 30\n70\n0 0 0\nheader\nx",
             &mut last,
             1.,
         )
         .unwrap();
         let s = parse_stats(
-            "200 90\n1024 512\n40\n90 70\n72\n0 0 0\nheader\nx",
+            "200 90\n1024 512\n100 40\n90 70\n72\n0 0 0\nheader\nx",
             &mut last,
             2.,
         )
         .unwrap();
         assert_eq!((s.cpu, s.mem, s.down, s.up, s.disk), (20, 50, 40, 20, 40));
+    }
+    #[test]
+    fn directory_stats() {
+        let usage = parse_disk("10\t/var lib\n30\t/opt\n2\t/opt/sub\n42\t/\n", true).unwrap();
+        assert_eq!(
+            usage.directories,
+            vec![("/opt".into(), 30720), ("/var lib".into(), 10240)]
+        );
+        assert!(usage.partial);
+        assert_eq!(percent(30, 42), 71);
+        assert!(parse_disk("du: unknown option", false).is_err());
     }
     #[test]
     fn paths() {

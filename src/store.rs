@@ -235,6 +235,7 @@ fn protect(input: &[u8], binding: &str, encrypt: bool) -> Result<Vec<u8>> {
 #[serde(default)]
 pub struct Book {
     pub hosts: Vec<Host>,
+    pub groups: std::collections::BTreeSet<String>,
     pub trusted: BTreeMap<String, String>,
     pub snippets: Vec<(String, String)>,
     pub theme: usize,
@@ -247,6 +248,7 @@ impl Default for Book {
     fn default() -> Self {
         Self {
             hosts: vec![],
+            groups: Default::default(),
             trusted: BTreeMap::new(),
             snippets: [
                 ("系统概况", "uname -a && uptime"),
@@ -281,6 +283,12 @@ impl Book {
         book.next_id = book
             .next_id
             .max(highest.checked_add(1).context("主机编号超出范围")?);
+        for h in &mut book.hosts {
+            if h.group.is_empty() {
+                h.group = "默认".into()
+            }
+            book.groups.insert(h.group.clone());
+        }
         book.theme %= 3;
         book.font = book.font.clamp(12, 24);
         Ok(book)
@@ -293,7 +301,42 @@ impl Book {
         fs::rename(tmp, dir.join("book.json"))?;
         Ok(())
     }
+    pub fn group_counts(&self) -> BTreeMap<String, usize> {
+        let mut map: BTreeMap<_, _> = self.groups.iter().map(|g| (g.clone(), 0)).collect();
+        map.insert("默认".to_string(), 0);
+        for h in &self.hosts {
+            *map.entry(h.group.clone()).or_default() += 1;
+        }
+        map
+    }
+    pub fn change_group(&mut self, old: Option<&str>, new: Option<&str>) -> Result<()> {
+        let groups = self.group_counts();
+        if let Some(from) = old {
+            ensure!(
+                from != "默认" && groups.contains_key(from),
+                "不能更改默认分组或不存在的分组"
+            );
+        }
+        if let Some(to) = new {
+            ensure!(
+                !to.trim().is_empty() && !to.contains(char::is_control),
+                "请输入有效的分组名称"
+            );
+            ensure!(Some(to) == old || !groups.contains_key(to), "该分组已存在");
+        }
+        if let Some(from) = old {
+            self.groups.remove(from);
+            for h in self.hosts.iter_mut().filter(|h| h.group == from) {
+                h.group = new.unwrap_or("默认").into()
+            }
+        }
+        if let Some(to) = new {
+            self.groups.insert(to.into());
+        }
+        Ok(())
+    }
     pub fn put(&mut self, mut h: Host) -> u64 {
+        self.groups.insert(h.group.clone());
         if h.id == 0 {
             h.id = self.next_id;
             self.next_id += 1;
@@ -505,6 +548,25 @@ mod tests {
         assert_eq!(book.merge(list), 0);
         assert_eq!(book.merge(vec![Host::default()]), 0);
         assert_eq!(book.hosts[9999].id, 10000);
+    }
+    #[test]
+    fn group_lifecycle_preserves_profiles() {
+        let mut b = Book::default();
+        b.change_group(None, Some("运维")).unwrap();
+        let mut b: Book = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+        assert_eq!(b.group_counts()["运维"], 0);
+        for host in ["dev@localhost", "rdp://office"] {
+            let mut h = Host::parse(host).unwrap();
+            h.group = "运维".into();
+            b.put(h);
+        }
+        assert!(b.change_group(Some("运维"), Some("默认")).is_err());
+        b.change_group(Some("运维"), Some("实验室")).unwrap();
+        assert_eq!(b.group_counts()["实验室"], 2);
+        b.change_group(Some("实验室"), None).unwrap();
+        assert_eq!(b.group_counts()["默认"], 2);
+        assert!(!b.group_counts().contains_key("实验室"));
+        assert!(b.change_group(Some("默认"), None).is_err());
     }
     #[test]
     fn migration() {

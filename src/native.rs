@@ -35,6 +35,40 @@ fn hwnd(w: &Window) -> Option<HWND> {
     }
 }
 
+// The GPUI hit-test callback sees the last mouse-move, which can be stale
+// (especially on first contact). Record actual caption rectangles after layout.
+type Caption = [Option<(i32, i32, i32, i32)>; 2];
+thread_local! {static CAPTION: Cell<Caption> = const {Cell::new([None;2])};}
+pub fn caption(slot: usize, enabled: bool) -> impl gpui::IntoElement {
+    use gpui::{Styled, canvas};
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let scale = w.scale_factor();
+            let to_device = |p: gpui::Pixels| (f32::from(p) * scale).round() as i32;
+            let mut regions = CAPTION.get();
+            regions[slot] = enabled.then(|| {
+                (
+                    to_device(b.left()).max(to_device(gpui::px(6.))),
+                    to_device(b.top()).max(to_device(gpui::px(6.))),
+                    to_device(b.right()),
+                    to_device(b.bottom()),
+                )
+            });
+            CAPTION.set(regions);
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+fn on_caption(x: i32, y: i32) -> bool {
+    CAPTION
+        .get()
+        .iter()
+        .flatten()
+        .any(|&(l, t, r, b)| x >= l && x < r && y >= t && y < b)
+}
+
 pub fn toggle_maximize(w: &mut Window) {
     if let Some(h) = hwnd(w) {
         let cmd = if w.is_maximized() {
@@ -108,6 +142,20 @@ unsafe extern "system" fn window_message(
     // successful ImmGetContext with ImmReleaseContext on the same thread.
     unsafe {
         match msg {
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wp == HTCAPTION as usize => {
+                return DefWindowProcW(h, msg, wp, lp);
+            }
+            WM_NCHITTEST => {
+                let mut p = windows_sys::Win32::Foundation::POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                if windows_sys::Win32::Graphics::Gdi::ScreenToClient(h, &mut p) != 0
+                    && on_caption(p.x, p.y)
+                {
+                    return HTCAPTION as isize;
+                }
+            }
             WM_KEYDOWN if wp == VK_PROCESSKEY as usize => {
                 // GPUI 0.2.2 maps VK_PROCESSKEY back to the original key before
                 // dispatch. Let the IME consume it before any command shortcut.
@@ -179,6 +227,16 @@ pub fn open_desktop(host: &crate::Host) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn caption_preserves_controls_and_resize_edges() {
+        CAPTION.set([Some((6, 6, 226, 48)), Some((375, 6, 1225, 48))]);
+        assert!(on_caption(100, 24) && on_caption(700, 24));
+        for (x, y) in [(10, 2), (340, 24), (1300, 24), (601, 55)] {
+            assert!(!on_caption(x, y));
+        }
+        CAPTION.set([None; 2]);
+        assert!(!on_caption(100, 24));
+    }
     #[test]
     fn desktop_has_no_credentials_or_shell() {
         let mut host = crate::Host::parse("rdp://office:3310").unwrap();

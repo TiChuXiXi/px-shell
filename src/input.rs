@@ -285,6 +285,14 @@ impl Desk {
         cx.notify();
         if k == "escape" && self.dialog.is_some() {
             self.cancel()
+        } else if matches!(self.dialog, Some(Dialog::Preview(..))) && ctrl && k == "f" {
+            self.edit.focus(1);
+            self.edit.anchor = 0;
+        } else if matches!(self.dialog, Some(Dialog::Preview(..)))
+            && self.edit.active == Some(1)
+            && k == "enter"
+        {
+            self.find_file(false)
         } else if matches!(k, "pageup" | "pagedown")
             && let Some(Dialog::Preview(path, index)) = &self.dialog
             && let Some(p) = &self.preview
@@ -328,6 +336,8 @@ impl Desk {
                 Some(
                     Dialog::Trust(..)
                         | Dialog::Delete(_)
+                        | Dialog::DropGroup(_)
+                        | Dialog::ChooseGroup(_)
                         | Dialog::DropSnippet(_)
                         | Dialog::Quit
                         | Dialog::Remove(..)

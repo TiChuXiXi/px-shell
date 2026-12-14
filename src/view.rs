@@ -161,7 +161,8 @@ impl Desk {
             .flex_shrink_0()
             .child(
                 row()
-                    .window_control_area(WindowControlArea::Drag)
+                    .relative()
+                    .child(native::caption(0, self.dialog.is_none() && !self.picking))
                     .w(px(SIDE))
                     .h_full()
                     .pl(px(17.))
@@ -233,7 +234,8 @@ impl Desk {
         .child(
             space()
                 .h_full()
-                .window_control_area(WindowControlArea::Drag),
+                .relative()
+                .child(native::caption(1, self.dialog.is_none() && !self.picking)),
         )
         .child(
             hit(cx, |_, w, _| w.minimize_window())
@@ -310,40 +312,47 @@ impl Desk {
     fn sidebar(&self, cx: &Cx) -> Div {
         let a = self.accent();
         let hosts = &self.book.hosts;
-        let mut groups = std::collections::BTreeMap::<String, usize>::new();
-        for item in hosts {
-            *groups.entry(item.group.clone()).or_default() += 1
-        }
+        let groups = self.book.group_counts();
         let mut list = col()
             .id("groups")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(2.));
-        if groups.is_empty() {
-            list = list.child(
-                label("新建连接时可添加分组", DIM, 12.)
-                    .pl(px(12.))
-                    .pt(px(6.)),
-            )
-        }
-        let count = groups.len();
         for (name, n) in groups {
             let key = name.clone();
-            list = list.child(
-                hit(cx, move |d, _, _| {
-                    d.page(Page::All);
-                    d.group = key.clone()
-                })
+            let edit = name.clone();
+            let mut item = row()
                 .w_full()
-                .px(px(12.))
                 .h(px(36.))
-                .gap(px(12.))
-                .when(self.group == name, |s| s.bg(rgb(HOVER)))
-                .child(self.icon("folder", 16.))
-                .child(label(name, SUB, 14.).truncate().flex_1())
-                .child(mono(n.to_string(), DIM, 13.)),
-            )
+                .flex_shrink_0()
+                .when(self.group == name, |v| v.bg(rgb(HOVER)))
+                .child(
+                    hit(cx, move |d, _, _| {
+                        if d.group == key {
+                            d.page(Page::All)
+                        } else {
+                            d.page(Page::All);
+                            d.group = key.clone()
+                        }
+                    })
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .child(self.icon("folder", 15.))
+                    .child(label(name.clone(), SUB, 14.).truncate().flex_1())
+                    .child(mono(n.to_string(), DIM, 12.)),
+                );
+            if name != "默认" {
+                item = item.child(text_btn("···", SUB, cx, move |d, _, _| {
+                    d.open(Dialog::Group(Some(edit.clone())));
+                    d.edit.set(0, edit.clone());
+                    d.edit.focus(0)
+                }));
+            }
+            list = list.child(item);
         }
         col()
             .w(px(SIDE))
@@ -391,15 +400,28 @@ impl Desk {
                             .px(px(12.))
                             .justify_between()
                             .child(label("主机分组", DIM, 12.))
-                            .child(mono(count.to_string(), DIM, 13.)),
+                            .child(text_btn("＋ 新建", a, cx, |d, _, _| {
+                                d.open(Dialog::Group(None));
+                                d.edit.focus(0)
+                            })),
                     ),
             )
             .child(col().px(px(13.)).flex_1().min_h_0().child(list))
             .child(
-                self.icon("camp", 0.)
-                    .object_fit(ObjectFit::Fill)
+                div()
+                    .relative()
                     .w_full()
-                    .h(px(111.)),
+                    .h(px(111.))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(
+                        self.icon("camp", 0.)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .when(self.book.motion, |s| {
+                        s.child(pixel::scene(self.frame, self.book.theme, true))
+                    }),
             )
             .child(
                 col()
@@ -422,7 +444,7 @@ impl Desk {
     }
     fn banner(&self, h: f32, cx: &Cx) -> Div {
         let theme = self.book.theme;
-        let mut sky = div()
+        div()
             .relative()
             .w_full()
             .h(px(h))
@@ -433,10 +455,13 @@ impl Desk {
             .border_color(rgb(0x62547f))
             .child(
                 self.icon(["sky0", "sky1", "sky2"][theme], 0.)
-                    .object_fit(ObjectFit::Fill)
+                    .object_fit(ObjectFit::Cover)
                     .size_full()
                     .absolute(),
             )
+            .when(self.book.motion, |s| {
+                s.child(pixel::scene(self.frame, theme, false))
+            })
             .child(
                 self.icon("word", 0.)
                     .absolute()
@@ -474,24 +499,7 @@ impl Desk {
                         12.,
                     ))
                     .child(label("›", GOLD, 18.)),
-            );
-        if self.book.motion {
-            for j in 0..10 {
-                let tick = (self.frame as usize + j * 13) % 54;
-                let x = (j * 37 + tick / 2 + 60) % 100;
-                let y = (12 + j * 53 + tick) % 95;
-                sky = sky.child(
-                    div()
-                        .absolute()
-                        .left(relative(x as f32 / 100.))
-                        .top(relative(y as f32 / 100.))
-                        .w(px(4.))
-                        .h(px(2.))
-                        .bg(rgb(if j % 2 == 0 { 0xffc0a4 } else { 0xffefb3 })),
-                )
-            }
-        }
-        sky
+            )
     }
     fn host_line(&self, h: &Host, cx: &Cx) -> Div {
         let a = self.accent();
@@ -598,6 +606,10 @@ impl Desk {
                         .w(px(79.)),
                     ),
             )
+            .child(text_btn("移组", LILAC, cx, move |d, _, _| {
+                d.open(Dialog::MoveHost(id));
+                d.edit.focus(0)
+            }))
             .child(text_btn("编辑", SUB, cx, move |d, _, _| {
                 if let Some(h) = d.host(id) {
                     d.form(h)
@@ -624,7 +636,10 @@ impl Desk {
         let mut body = col().size_full().p(px(22.)).gap(px(16.)).min_w_0();
         if self.page == Page::All && self.group.is_empty() {
             body = body.child(self.banner(
-                ((f32::from(w.viewport_size().height) - 440.) * 0.58).clamp(138., 226.),
+                pixel::banner_height(
+                    f32::from(w.viewport_size().width),
+                    f32::from(w.viewport_size().height),
+                ),
                 cx,
             ))
         }
@@ -638,13 +653,21 @@ impl Desk {
                 .child(title(if empty {
                     "添加第一台服务器"
                 } else {
-                    "没有匹配的主机"
+                    if !self.group.is_empty() && self.edit.values[SEARCH].is_empty() {
+                        "分组里还没有主机"
+                    } else {
+                        "没有匹配的主机"
+                    }
                 }))
                 .child(label(
                     if empty {
                         "单击选中主机，双击或按右侧「连接」打开会话。"
                     } else {
-                        "试试其他名称、地址或分组。"
+                        if !self.group.is_empty() && self.edit.values[SEARCH].is_empty() {
+                            "在这里新建连接，或从全部主机中选择「移组」。"
+                        } else {
+                            "试试其他名称、地址或分组。"
+                        }
                     },
                     DIM,
                     13.,
@@ -830,7 +853,7 @@ impl Desk {
             .child(panel().flex_shrink_0().p(px(18.)).gap(px(12.))
                 .child(row().gap(px(12.)).child(title("终端字号")).child(space())
                     .child(btn("−",SUB,cx,|d,_,_|d.font(-1))).child(mono(format!("{} px",self.book.font),a,15.)).child(btn("＋",SUB,cx,|d,_,_|d.font(1))))
-                .child(sep()).child(row().child(title("首页飘落效果")).child(space()).child(btn(if self.book.motion{"已开启"}else{"已关闭"},a,cx,|d,_,_|{d.book.motion = !d.book.motion;d.save()})))
+                .child(sep()).child(row().child(title("像素场景与会话动效")).child(space()).child(btn(if self.book.motion{"已开启"}else{"已关闭"},a,cx,|d,_,_|{d.book.motion = !d.book.motion;d.save()})))
                 .child(sep()).child(row().child(title("新会话自动采集 Linux 性能数据")).child(space()).child(btn(if self.book.monitor{"已开启"}else{"已关闭"},a,cx,|d,_,_|{d.book.monitor = !d.book.monitor;d.save()}))))
             .child(title("信任的主机")).child(keys).child(sep()).child(title("键盘快捷键"))
             .child(label("Ctrl+N 新建连接    Ctrl+K 搜索    Ctrl+Tab 切换会话    Ctrl+Shift+W 关闭会话",SUB,14.))
@@ -846,6 +869,10 @@ impl Render for Desk {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         NEXT_ID.with(|v| v.set(0));
         let a = self.accent();
+        let overlay = self.dialog.clone().map(|d| match d {
+            Dialog::Preview(path, index) => self.reader_window(path, index, w, cx),
+            _ => self.modal(d, cx),
+        });
         let main = if let Some(i) = self.active {
             self.session(i, w, cx)
         } else {
@@ -922,7 +949,7 @@ impl Render for Desk {
                         12.,
                     )),
             )
-            .when_some(self.dialog.clone(), |s, d| s.child(self.modal(d, cx)))
+            .when_some(overlay, |s, d| s.child(d))
             .when(!self.toast.is_empty(), |s| {
                 s.child(
                     base()

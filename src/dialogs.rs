@@ -65,7 +65,16 @@ impl Desk {
             self.say("会话已断开，请重新连接");
             return;
         }
-        self.open(Dialog::Preview(path.clone(), index));
+        if matches!(self.dialog, Some(Dialog::Preview(..))) {
+            self.dialog = Some(Dialog::Preview(path.clone(), index));
+            self.warning.clear();
+            self.preview = None;
+            self.edit.blur();
+        } else {
+            self.open(Dialog::Preview(path.clone(), index));
+            self.reader = Default::default()
+        }
+        self.reader.new_page();
         self.edit.set(0, (index + 1).to_string());
         self.tabs[i].op(Op::Preview(path, index))
     }
@@ -82,7 +91,37 @@ impl Desk {
                     return;
                 }
             }
-            Dialog::Activity => return,
+            Dialog::Activity | Dialog::ChooseGroup(_) => return,
+            Dialog::Group(old) => {
+                if let Err(e) = self.book.change_group(old.as_deref(), Some(&value)) {
+                    self.warning = e.to_string();
+                    return;
+                }
+                self.page(Page::All);
+                self.group = value;
+                self.save();
+            }
+            Dialog::DropGroup(name) => {
+                if let Err(e) = self.book.change_group(Some(&name), None) {
+                    self.warning = e.to_string();
+                    return;
+                }
+                self.page(Page::All);
+                self.save();
+                self.say("已删除分组，主机保留在默认分组")
+            }
+            Dialog::MoveHost(id) => {
+                if value.is_empty() || value.contains(char::is_control) {
+                    self.warning = "请输入或选择分组".into();
+                    return;
+                }
+                if let Some(mut host) = self.host(id) {
+                    host.group = value.clone();
+                    self.book.put(host);
+                    self.save();
+                    self.say(format!("已移至「{value}」"));
+                }
+            }
             Dialog::Preview(path, _) => {
                 let Some(page) = &self.preview else { return };
                 let pages = preview::count(page.total);
@@ -209,6 +248,83 @@ impl Desk {
         let mut footer = row().gap(px(9.));
         let mut headline = "确认操作".to_string();
         match action {
+            Dialog::Group(old) => {
+                headline = if old.is_some() {
+                    "编辑分组"
+                } else {
+                    "新建分组"
+                }
+                .into();
+                ok = "保存";
+                content = content.child(self.form_row("分组名称", 0, "例如 生产环境", cx));
+                if let Some(name) = old {
+                    footer = footer.child(text_btn("删除分组", RED, cx, move |d, _, _| {
+                        d.open(Dialog::DropGroup(name.clone()))
+                    }))
+                }
+            }
+            Dialog::DropGroup(name) => {
+                let count = self
+                    .book
+                    .group_counts()
+                    .get(&name)
+                    .copied()
+                    .unwrap_or_default();
+                headline = "删除分组".into();
+                ok = "确认删除";
+                danger = true;
+                content=content.child(format!("删除「{name}」后，里面的 {count} 台主机将移到「默认」。主机配置和已保存的凭据都会保留。"));
+            }
+            Dialog::ChooseGroup(id) | Dialog::MoveHost(id) => {
+                let form = matches!(action, Dialog::ChooseGroup(_));
+                let current = if form {
+                    self.edit.values[GROUP].clone()
+                } else {
+                    self.host(id).unwrap_or_default().group
+                };
+                headline = if form { "选择分组" } else { "移动主机" }.into();
+                if form {
+                    ok = ""
+                } else {
+                    ok = "移入";
+                    content = content.child(self.form_row(
+                        "目标分组",
+                        0,
+                        "输入新组名，或直接点选已有分组",
+                        cx,
+                    ));
+                }
+                let mut list = col().id("choose-group").max_h(px(285.)).overflow_y_scroll();
+                for (name, n) in self.book.group_counts() {
+                    let key = name.clone();
+                    let selected = name == current;
+                    list = list.child(
+                        hit(cx, move |d, w, cx| {
+                            if form {
+                                d.edit.set(GROUP, key.clone());
+                                d.cancel()
+                            } else {
+                                d.edit.set(0, key.clone());
+                                d.edit.focus(0);
+                                d.submit(w, cx)
+                            }
+                        })
+                        .px(px(10.))
+                        .h(px(38.))
+                        .gap(px(10.))
+                        .when(selected, |s| s.bg(rgb(LIFT)))
+                        .child(self.icon("folder", 16.))
+                        .child(
+                            label(name, if selected { a } else { TEXT }, 14.)
+                                .truncate()
+                                .flex_1(),
+                        )
+                        .child(label(if selected { "当前" } else { "" }, a, 12.))
+                        .child(mono(format!("{n}"), DIM, 13.)),
+                    );
+                }
+                content = content.child(list)
+            }
             Dialog::Activity => {
                 headline = "SFTP 操作记录".into();
                 width = 620.;
@@ -406,7 +522,17 @@ impl Desk {
                         );
                 }
                 content = content
-                    .child(self.form_row("分组", GROUP, "例如 生产环境", cx))
+                    .child(
+                        row()
+                            .gap(px(12.))
+                            .child(label("分组", SUB, 14.).w(px(76.)))
+                            .child(self.field(GROUP, "输入新组名", cx))
+                            .child(btn("选择分组 ▾", a, cx, move |d, _, _| {
+                                d.edit.blur();
+                                d.warning.clear();
+                                d.dialog = Some(Dialog::ChooseGroup(id))
+                            })),
+                    )
                     .child(self.form_row("备注", NOTE, "用途或标签", cx));
                 if id > 0 {
                     footer = footer
@@ -550,111 +676,20 @@ impl Desk {
                 .into();
                 content = content.child(row().child(self.field(0, "名称", cx)))
             }
-            Dialog::Preview(path, index) => {
-                width = 864.;
-                headline = "远程文本预览  ·  只读".into();
-                ok = "";
-                let i = self.active.unwrap();
-                let download = path.clone();
-                content = content.child(
-                    row()
-                        .gap(px(8.))
-                        .child(mono(path.clone(), GOLD, 14.).flex_1().truncate())
-                        .child(btn("下载原文件", a, cx, move |d, w, cx| {
-                            d.download(i, download.clone(), w, cx)
-                        })),
-                );
-                if let Some(p) = &self.preview {
-                    let pages = preview::count(p.total);
-                    let n = p.rows.len();
-                    let lines = uniform_list(
-                        ("preview", index as usize),
-                        n,
-                        cx.processor(|d, range: std::ops::Range<usize>, _, _| {
-                            let Some(p) = &d.preview else { return vec![] };
-                            range
-                                .map(|j| row().h(px(21.)).child(mono(p.rows[j].clone(), TEXT, 14.)))
-                                .collect::<Vec<_>>()
-                        }),
-                    )
-                    .size_full();
-                    content = content
-                        .child(
-                            div()
-                                .h(px(306.))
-                                .bg(rgb(DEEP))
-                                .p(px(7.))
-                                .overflow_hidden()
-                                .child(lines),
-                        )
-                        .child(
-                            row()
-                                .gap(px(8.))
-                                .child(mono(
-                                    format!(
-                                        "UTF-8   {}   ·   第 {} / {} 页",
-                                        remote::human(p.total),
-                                        index + 1,
-                                        pages
-                                    ),
-                                    SUB,
-                                    14.,
-                                ))
-                                .child(space())
-                                .child(label(
-                                    "每页 64 KiB  ·  滚轮浏览  ·  PgUp / PgDn 翻页",
-                                    DIM,
-                                    13.,
-                                )),
-                        );
-                    for (label, to) in [
-                        ("首页", 0),
-                        ("上一页", index.saturating_sub(1)),
-                        ("下一页", (index + 1).min(pages - 1)),
-                        ("末页", pages - 1),
-                    ] {
-                        let p = path.clone();
-                        footer = footer.child(btn(
-                            label,
-                            if to == index { DIM } else { a },
-                            cx,
-                            move |d, _, _| {
-                                if to != index {
-                                    d.preview_page(p.clone(), to)
-                                }
-                            },
-                        ))
-                    }
-                    footer = footer
-                        .child(
-                            div()
-                                .flex()
-                                .w(px(78.))
-                                .child(self.field(0, "页码", cx).h(px(32.))),
-                        )
-                        .child(btn("跳转", GOLD, cx, Self::submit))
-                        .child(btn("复制本页", SUB, cx, |d, _, cx| {
-                            if let Some(p) = &d.preview {
-                                cx.write_to_clipboard(ClipboardItem::new_string(p.text.clone()));
-                                d.say("已复制本页原文")
-                            }
-                        }));
-                } else if self.warning.is_empty() {
-                    content = content
-                        .child(
-                            row()
-                                .h(px(306.))
-                                .bg(rgb(DEEP))
-                                .justify_center()
-                                .child(label("正在读取远端页面…", SUB, 14.)),
-                        )
-                        .child(mono(format!("第 {} 页", index + 1), DIM, 14.))
-                }
-            }
+            Dialog::Preview(..) => unreachable!("separate reader overlay"),
             Dialog::Edit(path) => {
                 width = 820.;
                 headline = "远程文本编辑".into();
                 ok = "保存到服务器";
+                let target = path.clone();
+                footer = footer.child(text_btn("阅读全文 / 搜索", a, cx, move |d, _, _| {
+                    if d.edit.values[0] != d.original.replace("\r\n", "\n") {
+                        d.warning = "有未保存的修改，请先保存或撤销修改".into();
+                        return;
+                    }
+                    d.original.clear();
+                    d.preview_page(target.clone(), 0);
+                }));
                 content = content
                     .child(mono(path, GOLD, 14.).truncate())
                     .child(row().child(self.field(0, "UTF-8", cx).h(px(350.))))
@@ -732,16 +767,7 @@ impl Desk {
         if !matches!(self.dialog, Some(Dialog::Host(_))) {
             footer = footer.child(space())
         }
-        footer = footer.child(btn(
-            if matches!(self.dialog, Some(Dialog::Preview(..))) {
-                "关闭"
-            } else {
-                "取消"
-            },
-            SUB,
-            cx,
-            |d, _, _| d.cancel(),
-        ));
+        footer = footer.child(btn("取消", SUB, cx, |d, _, _| d.cancel()));
         if !ok.is_empty() {
             footer = footer.child(primary(ok, if danger { RED } else { a }, cx, Self::submit))
         }

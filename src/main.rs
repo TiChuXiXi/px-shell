@@ -2,7 +2,9 @@
 mod dialogs;
 mod input;
 mod native;
+mod pixel;
 mod preview;
+mod reader;
 mod remote;
 mod sessions;
 mod store;
@@ -44,6 +46,10 @@ enum Page {
 #[derive(Clone, PartialEq)]
 enum Dialog {
     Host(u64),
+    Group(Option<String>),
+    DropGroup(String),
+    ChooseGroup(u64),
+    MoveHost(u64),
     Delete(u64),
     Import,
     Trust(usize, String),
@@ -78,6 +84,9 @@ struct Tab {
     stats: Stats,
     samples: VecDeque<Stats>,
     monitor_error: String,
+    disk_usage: Option<Result<remote::DiskUsage, String>>,
+    scanning: bool,
+    disk_open: bool,
     show_files: bool,
     show_monitor: bool,
     show_hidden: bool,
@@ -131,6 +140,8 @@ struct Desk {
     key_mode: bool,
     original: String,
     preview: Option<preview::Preview>,
+    reader: reader::Reader,
+    search_id: u64,
     trust: VecDeque<Question>,
     toast: String,
     until: Instant,
@@ -182,10 +193,9 @@ impl Desk {
                         }
                         if this.edit.clear_stale_mark()
                             || hide
-                            || (this.active.is_none()
-                                && this.book.motion
-                                && this.page == Page::All
-                                && this.dialog.is_none())
+                            || (this.book.motion
+                                && this.dialog.is_none()
+                                && (this.active.is_none() || this.frame.is_multiple_of(2)))
                             || this.frame.is_multiple_of(9)
                         {
                             cx.notify()
@@ -222,6 +232,8 @@ impl Desk {
             key_mode: false,
             original: String::new(),
             preview: None,
+            reader: Default::default(),
+            search_id: 0,
             trust: VecDeque::new(),
             toast: String::new(),
             until: Instant::now(),
@@ -283,6 +295,7 @@ impl Desk {
                 t.error = s;
                 if self.active == Some(idx) && matches!(self.dialog, Some(Dialog::Preview(..))) {
                     self.warning = "会话已断开，请重新连接".into();
+                    self.reader.running = false;
                 }
                 self.trust.retain(|q| q.0 != id);
                 if matches!(self.dialog,Some(Dialog::Trust(i,_)) if i==id) {
@@ -304,9 +317,19 @@ impl Desk {
                 }
                 if done && self.active == Some(idx) {
                     if s == "SFTP 未连接" && matches!(self.dialog, Some(Dialog::Preview(..))) {
+                        self.reader.running = false;
                         self.warning = s.clone();
                     }
                     self.say(s)
+                }
+            }
+            Event::Matches(token, batch) => {
+                if self.active == Some(idx)
+                    && self.reader.running
+                    && token == self.search_id
+                    && matches!(self.dialog, Some(Dialog::Preview(..)))
+                {
+                    self.reader.receive(batch)
                 }
             }
             Event::Preview(path, index, result) => {
@@ -337,6 +360,10 @@ impl Desk {
                 if t.samples.len() > 48 {
                     t.samples.pop_front();
                 }
+            }
+            Event::DiskUsage(result) => {
+                t.scanning = false;
+                t.disk_usage = Some(result);
             }
             Event::MonitorError(e) => t.monitor_error = e,
         }
@@ -383,6 +410,10 @@ impl Desk {
         self.dialog = Some(d);
     }
     fn dismiss(&mut self) {
+        if matches!(self.dialog, Some(Dialog::Preview(..))) {
+            self.stop_search();
+            self.reader = Default::default()
+        }
         self.preview = None;
         self.dialog = None;
         self.warning.clear();
@@ -391,6 +422,11 @@ impl Desk {
         self.ask_trust();
     }
     fn cancel(&mut self) {
+        if let Some(Dialog::ChooseGroup(id)) = self.dialog {
+            self.dialog = Some(Dialog::Host(id));
+            self.edit.focus(GROUP);
+            return;
+        }
         if matches!(self.dialog, Some(Dialog::Trust(..))) {
             self.trust_key(false)
         } else {
@@ -463,9 +499,12 @@ impl Desk {
             stats: Stats::default(),
             samples: VecDeque::new(),
             monitor_error: String::new(),
+            disk_usage: None,
+            scanning: false,
+            disk_open: false,
             show_files: remote,
             show_monitor: remote && self.book.monitor,
-            show_hidden: false,
+            show_hidden: true,
             activity: VecDeque::new(),
             history: vec![],
             draft: String::new(),

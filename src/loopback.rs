@@ -57,11 +57,20 @@ async fn loopback() {
             }
             Event::Sample(s) => {
                 assert_eq!(s.total_mb, 8192);
+                assert_eq!(
+                    (s.disk_total, s.disk_used, s.disk),
+                    (100 << 30, 48 << 30, 48)
+                );
                 ready.2 = true
             }
             _ => unreachable!(),
         }
     }
+    client.send(Control::DiskUsage).unwrap();
+    let Event::DiskUsage(usage) = until(&rx, |e| matches!(e, Event::DiskUsage(_))).await else {
+        unreachable!()
+    };
+    assert_eq!(usage.unwrap().directories[0], ("/usr".into(), 20 << 30));
     client.send(Control::Size(110, 35)).unwrap();
     client.send(Control::Input(b"whoami\r".to_vec())).unwrap();
     until(
@@ -206,6 +215,80 @@ async fn large_files() {
         assert!(page.text.starts_with(&format!("page {index} ")));
         assert_eq!(page.text.len(), 65536);
     }
+    // Real SFTP reads across a 64 KiB page and a 128 KiB scan block.
+    let term = "跨页🌅";
+    let mut log2 = vec![b' '; 2_000_000];
+    let offsets = [65535, 131071, 1_901_111];
+    for index in offsets {
+        log2[index..index + term.len()].copy_from_slice(term.as_bytes());
+    }
+    std::fs::write(remote.path().join("find"), log2).unwrap();
+    let search = |id, query: &str, start| {
+        op(Op::Search(Some(crate::preview::Search {
+            id,
+            query: query.into(),
+            path: path("find"),
+            start,
+        })))
+    };
+    search(1, term, 0);
+    let mut found = Vec::new();
+    loop {
+        let Event::Matches(1, batch) = until(&rx, |e| matches!(e, Event::Matches(1, _))).await
+        else {
+            unreachable!()
+        };
+        let page = batch.unwrap();
+        found.extend(page.hits.iter().map(|h| h.offset as usize));
+        if page.done {
+            break;
+        }
+    }
+    assert_eq!(found, offsets);
+    search(2, " ", 0);
+    let Event::Matches(_, batch) = until(&rx, |e| matches!(e, Event::Matches(2, _))).await else {
+        unreachable!()
+    };
+    let batch = batch.unwrap();
+    assert_eq!(batch.hits.len(), 1000);
+    assert_eq!(batch.next, Some(1000));
+    search(3, " ", batch.next.unwrap());
+    let Event::Matches(_, batch) = until(&rx, |e| matches!(e, Event::Matches(3, _))).await else {
+        unreachable!()
+    };
+    assert_eq!(batch.unwrap().hits[0].offset, 1000);
+    search(4, "cancel", 0);
+    op(Op::Search(None));
+    op(Op::Preview(path("find"), 1));
+    let Event::Preview(_, _, result) = until(&rx, |e| matches!(e, Event::Preview(..))).await else {
+        unreachable!()
+    };
+    let mut page = result.unwrap();
+    page.layout(80);
+    assert_eq!(page.first_byte, 65538);
+    let row = page.row_at(131071);
+    assert!(page.rows[row].text.contains('跨'));
+    // A unique marker only on the last page proves the scan covers 1 GiB.
+    op(Op::Search(Some(crate::preview::Search {
+        id: 5,
+        query: "page 16383".into(),
+        path: path("log"),
+        start: 0,
+    })));
+    let mut offsets = vec![];
+    loop {
+        let Event::Matches(5, batch) = until(&rx, |e| matches!(e, Event::Matches(5, _))).await
+        else {
+            unreachable!()
+        };
+        let batch = batch.unwrap();
+        offsets.extend(batch.hits.iter().map(|item| item.offset));
+        if batch.done {
+            assert_eq!(batch.read, size);
+            break;
+        }
+    }
+    assert_eq!(offsets, [size - 65536]);
     log.set_len(size + 1).unwrap();
     op(Op::Preview(path("log"), 0));
     until(

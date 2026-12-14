@@ -45,7 +45,7 @@ fn current(t: &Tab) -> Option<&remote::Entry> {
     t.selected.and_then(|i| t.files.get(i))
 }
 impl Desk {
-    fn monitor(&self, i: usize) -> Div {
+    fn monitor(&self, i: usize, cx: &Cx) -> Div {
         let t = &self.tabs[i];
         let s = &t.stats;
         let ready = t.online && t.monitor_error.is_empty() && !t.samples.is_empty();
@@ -127,6 +127,8 @@ impl Desk {
             .child(sep());
         if ready {
             inner = inner
+                .child(self.disk_panel(i, cx))
+                .child(sep())
                 .child(
                     row()
                         .justify_between()
@@ -177,6 +179,123 @@ impl Desk {
             .border_r_1()
             .border_color(rgb(BORDER))
             .child(inner)
+    }
+    fn disk_panel(&self, i: usize, cx: &Cx) -> Div {
+        let tab = &self.tabs[i];
+        let total = tab.stats.disk_total;
+        let a = self.accent();
+        let mut panel = col()
+            .gap(px(7.))
+            .flex_shrink_0()
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("已用 / 总量", SUB, 12.))
+                    .child(mono(
+                        format!("{} / {}", human(tab.stats.disk_used), human(total)),
+                        TEXT,
+                        12.,
+                    )),
+            )
+            .child(
+                row()
+                    .justify_between()
+                    .child(text_btn(
+                        if tab.disk_open {
+                            "▾ 目录占用"
+                        } else {
+                            "▸ 目录占用"
+                        },
+                        a,
+                        cx,
+                        move |d, _, _| {
+                            let t = &mut d.tabs[i];
+                            t.disk_open = !t.disk_open;
+                            if t.disk_open && !t.scanning && t.disk_usage.is_none() {
+                                t.scanning = true;
+                                t.send(Control::DiskUsage)
+                            }
+                        },
+                    ))
+                    .when(tab.disk_open && !tab.scanning, |s| {
+                        s.child(text_btn("刷新", GOLD, cx, move |d, _, _| {
+                            let t = &mut d.tabs[i];
+                            t.scanning = true;
+                            t.send(Control::DiskUsage)
+                        }))
+                    }),
+            );
+        if tab.disk_open {
+            if tab.scanning {
+                panel = panel.child(label("正在统计根目录…", GOLD, 12.))
+            }
+            match &tab.disk_usage {
+                Some(Ok(u)) => {
+                    panel = panel.child(label("根分区一级目录 · 占总容量", DIM, 12.));
+                    if u.partial {
+                        panel = panel.child(label("部分目录不可读或扫描超时", GOLD, 12.))
+                    }
+                    let rows = uniform_list(
+                        ("disk", tab.id),
+                        u.directories.len(),
+                        cx.processor(move |d, r: std::ops::Range<usize>, _, _| {
+                            let Some(Ok(data)) = &d.tabs[i].disk_usage else {
+                                return vec![];
+                            };
+                            r.map(|j| {
+                                let (name, used) = &data.directories[j];
+                                let ratio = remote::percent(*used, total);
+                                col()
+                                    .w_full()
+                                    .h(px(33.))
+                                    .child(
+                                        row()
+                                            .gap(px(4.))
+                                            .child(
+                                                mono(name.clone(), TEXT, 12.).truncate().flex_1(),
+                                            )
+                                            .child(mono(human(*used), SUB, 12.))
+                                            .child(mono(
+                                                if *used > 0 && ratio == 0 {
+                                                    "<1%".into()
+                                                } else {
+                                                    format!("{ratio}%")
+                                                },
+                                                GOLD,
+                                                12.,
+                                            )),
+                                    )
+                                    .child(
+                                        div().bg(rgb(BORDER)).h(px(3.)).w_full().child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(
+                                                    (*used as f32 / total.max(1) as f32)
+                                                        .clamp(0., 1.),
+                                                ))
+                                                .bg(rgb(a)),
+                                        ),
+                                    )
+                            })
+                            .collect::<Vec<_>>()
+                        }),
+                    )
+                    .w_full()
+                    .h(px((u.directories.len().min(6) * 33) as f32));
+                    panel = panel.child(rows)
+                }
+                Some(Err(e)) => {
+                    panel = panel.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(GOLD))
+                            .child(e.clone()),
+                    )
+                }
+                _ => {}
+            }
+        }
+        panel
     }
     fn file_action(&mut self, i: usize, which: &str, w: &Window, cx: &mut Cx) {
         let t = &mut self.tabs[i];
@@ -265,9 +384,9 @@ impl Desk {
             }))
             .child(text_btn(
                 if t.show_hidden {
-                    "隐藏点文件"
+                    "☑ 显示隐藏文件"
                 } else {
-                    "显示点文件"
+                    "☐ 显示隐藏文件"
                 },
                 SUB,
                 cx,
@@ -523,6 +642,9 @@ impl Desk {
                 .truncate()
                 .flex_1(),
             )
+            .when(self.book.motion && t.online, |s| {
+                s.child(pixel::signal(self.frame, a))
+            })
             .child(text_btn("A−", SUB, cx, |d, _, _| d.font(-1)))
             .child(text_btn("A＋", SUB, cx, |d, _, _| d.font(1)))
             .child(text_btn("查找", SUB, cx, |d, _, _| {
@@ -693,7 +815,7 @@ impl Desk {
         }
         row()
             .size_full()
-            .when(t.show_monitor, |s| s.child(self.monitor(i)))
+            .when(t.show_monitor, |s| s.child(self.monitor(i, cx)))
             .child(main)
     }
 }
