@@ -6,7 +6,7 @@
 
 **一个主机簿管理 SSH 和 Windows 远程桌面。双击主机连接，终端、文件和监控随标签切换。**
 
-[下载 Windows x64 版](https://github.com/TiChuXiXi/px-shell/releases/download/v0.3.0/PX-Shell-v0.3.0-Windows-x64.zip)　·　[播放 34 秒宣传片](docs/px-shell.mp4)　·　[使用指南](docs/QUICKSTART.md)
+[下载 Windows x64 版](https://github.com/TiChuXiXi/px-shell/releases/download/v0.3.1/PX-Shell-v0.3.1-Windows-x64.zip)　·　[播放 34 秒宣传片](docs/px-shell.mp4)　·　[使用指南](docs/QUICKSTART.md)
 
 [![PX Shell 宣传片动态预览，点击播放带音乐的高清版](docs/preview.gif)](https://github.com/TiChuXiXi/px-shell/blob/main/docs/px-shell.mp4)
 
@@ -41,7 +41,7 @@ PX Shell 是为 Windows 10 和 Windows 11 x64 设计的 Rust + GPUI 桌面应用
 | 工作区 | 可以做什么 |
 | --- | --- |
 | 连接管理 | 分组、收藏、最近使用、复制配置、批量打开、会话切换、断线后手动重连 |
-| 终端 | SSH 交互式 PTY、ANSI 颜色、中文输入、5,000 行回滚、定位最近匹配行、选区复制、多行粘贴确认 |
+| 终端 | SSH 交互式 PTY、ANSI 颜色、中文输入、5,000 行回滚、定位最近匹配行、跨屏拖选与复制、多行粘贴确认 |
 | 远程文件 | SFTP 目录浏览、拖入上传、多文件选择、下载、改名、新建目录、删除、最大 1 GiB 的 UTF-8 文本分页预览与全文搜索、小文件编辑、操作记录 |
 | 主机监控 | Linux CPU、内存、根分区、负载、运行时间、收发速率与进程，约每 3 秒采样。一级目录按需统计 |
 | 快捷命令 | 自定义命令、当前会话输入框历史、前缀补全、填入后修改再发送 |
@@ -52,6 +52,10 @@ PX Shell 是为 Windows 10 和 Windows 11 x64 设计的 Rust + GPUI 桌面应用
 SSH 通信通过 `russh` 和 `russh-sftp` 在进程内完成。终端、SFTP 和 Linux 指标采集分别使用同一 SSH 连接中的独立通道。可以收起文件区、调整高度或单独关闭监控。SSH 登录无需安装本地 OpenSSH 客户端。
 
 宣传片展示首版界面。演示和截图使用实际客户端，连接的是仓库内的 [回环测试服务](scripts/fixture.py)。服务器名称、终端响应和监控指标是演示数据。新安装时主机簿为空。
+
+### 跨屏选择终端输出
+
+按住鼠标左键拖选，转动滚轮可向上或向下扩展选区。松开左键后，可以用滚轮或 `Shift+PgUp` / `Shift+PgDn` 浏览其他位置。底部状态栏显示已选行数，即使选区已滚出视野，按 `Ctrl+Shift+C` 也能复制完整选区。此功能适用于 SSH 和本地终端。回滚历史最多保留 5,000 行，选区起点被新输出挤出历史时，选区会清除。
 
 ### 在远程日志中搜索
 

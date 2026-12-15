@@ -414,10 +414,10 @@ impl Desk {
             && let Some(i) = self.active
         {
             let term = &mut self.tabs[i].term;
-            if ctrl && k == "c" && (m.shift || term.selected().is_some()) {
+            if ctrl && k == "c" && (m.shift || term.selected_rows().is_some()) {
                 if let Some(s) = term.selected() {
                     cx.write_to_clipboard(ClipboardItem::new_string(s));
-                    term.selection = None
+                    term.clear_selection()
                 }
             } else if m.shift && k == "insert" {
                 self.paste(cx)

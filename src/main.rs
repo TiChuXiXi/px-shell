@@ -289,7 +289,7 @@ impl Desk {
                     self.save()
                 }
             }
-            Event::Output(bytes) => t.term.parser.process(&bytes),
+            Event::Output(bytes) => t.term.output(&bytes),
             Event::Closed(s) => {
                 t.online = false;
                 t.error = s;

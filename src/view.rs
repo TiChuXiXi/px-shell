@@ -942,6 +942,16 @@ impl Render for Desk {
                         12.,
                     ))
                     .child(space())
+                    .when_some(
+                        self.active.and_then(|i| self.tabs[i].term.selected_rows()),
+                        |s, rows| {
+                            s.child(label(
+                                format!("已选 {rows} 行   ·   Ctrl+Shift+C 复制"),
+                                a,
+                                12.,
+                            ))
+                        },
+                    )
                     .child(label(status, DIM, 12.))
                     .child(mono(
                         concat!("  PX SHELL  v", env!("CARGO_PKG_VERSION")),

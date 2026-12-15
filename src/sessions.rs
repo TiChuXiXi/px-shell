@@ -652,7 +652,7 @@ impl Desk {
                 d.edit.focus(0)
             }))
             .child(text_btn("复制", SUB, cx, move |d, _, cx| {
-                let t = &d.tabs[i].term;
+                let t = &mut d.tabs[i].term;
                 let s = t.selected().unwrap_or_else(|| t.parser.screen().contents());
                 cx.write_to_clipboard(ClipboardItem::new_string(s));
                 d.say("已复制终端内容")
@@ -733,16 +733,12 @@ impl Desk {
                     ScrollDelta::Lines(p) => p.y,
                     ScrollDelta::Pixels(p) => f32::from(p.y) / 18.,
                 };
-                let t = &mut d.tabs[i].term;
-                if t.parser.screen().alternate_screen() {
-                    t.input(if delta > 0. {
-                        b"\x1b[A".to_vec()
-                    } else {
-                        b"\x1b[B".to_vec()
-                    })
-                } else {
-                    t.scroll((delta.abs().max(1.) * delta.signum()) as i32)
+                if delta == 0. {
+                    return;
                 }
+                d.tabs[i]
+                    .term
+                    .wheel((delta.abs().max(1.) * delta.signum()) as i32);
                 cx.notify()
             }))
             .on_mouse_down(
@@ -759,12 +755,20 @@ impl Desk {
                     cx.notify()
                 }
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |d, _, _, _| d.tabs[i].term.finish_selection()),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |d, _, _, _| d.tabs[i].term.finish_selection()),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |d, _, _, cx| {
                     if let Some(s) = d.tabs[i].term.selected() {
                         cx.write_to_clipboard(ClipboardItem::new_string(s));
-                        d.tabs[i].term.selection = None
+                        d.tabs[i].term.clear_selection()
                     } else {
                         d.edit.blur();
                         d.paste(cx)
@@ -802,8 +806,9 @@ impl Desk {
             .when(t.term.parser.screen().scrollback() > 0, |s| {
                 s.child(
                     btn("回到底部 ↓", a, cx, move |d, _, _| {
-                        d.tabs[i].term.scroll(-5001)
+                        d.tabs[i].term.scroll(i32::MIN)
                     })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .absolute()
                     .right(px(18.))
                     .bottom(px(12.)),

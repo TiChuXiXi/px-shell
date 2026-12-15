@@ -4,7 +4,24 @@ use vt100::Color;
 
 pub const MONO: &str = "Consolas";
 pub const INK: u32 = 0x101322;
-type Pos = (u16, u16);
+const HISTORY: usize = 5000;
+// Row zero is the top of the live screen. Older rows have negative indices,
+// independent of the viewport, so both endpoints may be off screen.
+type Pos = (i32, u16);
+
+#[derive(Clone, Copy)]
+struct Selection {
+    anchor: Pos,
+    head: Pos,
+    drag_position: Option<Point<Pixels>>,
+}
+
+impl Selection {
+    fn range(self) -> Option<(Pos, Pos)> {
+        (self.anchor != self.head).then(|| (self.anchor.min(self.head), self.anchor.max(self.head)))
+    }
+}
+
 pub struct Reply(Option<Tx>);
 impl vt100::Callbacks for Reply {
     fn unhandled_csi(
@@ -30,7 +47,7 @@ impl vt100::Callbacks for Reply {
 pub struct Terminal {
     pub parser: vt100::Parser<Reply>,
     pub area: Bounds<Pixels>,
-    pub selection: Option<(Pos, Pos)>,
+    selection: Option<Selection>,
     pub tx: Tx,
     cw: f32,
     lh: f32,
@@ -82,12 +99,46 @@ fn ansi(color: Color, default: u32, bright: bool) -> u32 {
 impl Terminal {
     pub fn new(tx: Tx) -> Self {
         Self {
-            parser: vt100::Parser::new_with_callbacks(26, 96, 5000, Reply(Some(tx.clone()))),
+            parser: vt100::Parser::new_with_callbacks(26, 96, HISTORY, Reply(Some(tx.clone()))),
             tx,
             area: Bounds::default(),
             selection: None,
             cw: 9.,
             lh: 22.,
+        }
+    }
+    pub fn output(&mut self, bytes: &[u8]) {
+        let Some(selection) = &mut self.selection else {
+            self.parser.process(bytes);
+            return;
+        };
+        let s = self.parser.screen_mut();
+        let alternate = s.alternate_screen();
+        let saved = s.scrollback();
+        // vt100 advances a nonzero scrollback offset for every row pushed
+        // into history, even once the history ring is full. Use its first
+        // row as a temporary marker while parsing this output batch.
+        s.set_scrollback(1);
+        let marker = s.scrollback();
+        self.parser.process(bytes);
+        let s = self.parser.screen_mut();
+        if alternate != s.alternate_screen() || (marker != 0 && s.scrollback() == 0) {
+            self.selection = None;
+            return;
+        }
+        if marker == 0 {
+            // History was empty, so every row now in it is new.
+            s.set_scrollback(usize::MAX);
+        }
+        let offset = s.scrollback();
+        let pushed = offset - marker;
+        s.set_scrollback(if saved == 0 { 0 } else { saved + pushed });
+        selection.anchor.0 -= pushed as i32;
+        selection.head.0 -= pushed as i32;
+        // A saturated marker cannot distinguish a full history's worth of
+        // output from a larger burst. Never copy unrelated replacement rows.
+        if offset == HISTORY || selection.anchor.0.min(selection.head.0) < -(HISTORY as i32) {
+            self.selection = None;
         }
     }
     pub fn input(&mut self, bytes: Vec<u8>) {
@@ -128,7 +179,12 @@ impl Terminal {
                 .last()
                 .map(|(n, _)| n as u16);
             if let Some(y) = found {
-                self.selection = Some(((y, 0), (y, cols - 1)));
+                let row = i32::from(y) - s.scrollback() as i32;
+                self.selection = Some(Selection {
+                    anchor: (row, 0),
+                    head: (row, cols - 1),
+                    drag_position: None,
+                });
                 return true;
             }
             if offset == max {
@@ -139,35 +195,90 @@ impl Terminal {
         s.set_scrollback(saved);
         false
     }
-    pub fn scroll(&mut self, delta: i32) {
-        self.selection = None;
-        let y = self.parser.screen().scrollback();
-        self.parser
-            .screen_mut()
-            .set_scrollback(y.saturating_add_signed(delta as isize));
-    }
-    pub fn select(&mut self, p: Point<Pixels>, drag: bool) {
-        let (rows, cols) = self.parser.screen().size();
-        let p = p - self.area.origin;
-        let q = (
-            ((f32::from(p.y) / self.lh) as u16).min(rows - 1),
-            ((f32::from(p.x) / self.cw) as u16).min(cols - 1),
-        );
-        if drag {
-            if let Some(s) = &mut self.selection {
-                s.1 = q;
+    pub fn wheel(&mut self, delta: i32) {
+        if self.parser.screen().alternate_screen() {
+            // Full-screen programs have no local history. Don't send a
+            // navigation key under an active selection and replace its text.
+            if self.selection.is_none() {
+                self.input(if delta > 0 { b"\x1b[A" } else { b"\x1b[B" }.to_vec());
             }
         } else {
-            self.selection = Some((q, q))
+            self.scroll(delta);
         }
     }
-    pub fn selected(&self) -> Option<String> {
-        let (p, q) = self.selection?;
-        if p == q {
-            return None;
+    pub fn scroll(&mut self, delta: i32) {
+        let s = self.parser.screen_mut();
+        s.set_scrollback(s.scrollback().saturating_add_signed(delta as isize));
+        // Even with a stationary pointer the cell under it may have
+        // changed, including which half of a wide character it covers.
+        if let Some(position) = self.selection.and_then(|sel| sel.drag_position) {
+            self.select(position, true);
         }
-        let ((a, b), (c, d)) = (p.min(q), p.max(q));
-        Some(self.parser.screen().contents_between(a, b, c, d + 1))
+    }
+    pub fn select(&mut self, position: Point<Pixels>, drag: bool) {
+        let s = self.parser.screen();
+        let (rows, cols) = s.size();
+        let p = position - self.area.origin;
+        let y = ((f32::from(p.y) / self.lh) as u16).min(rows - 1);
+        let mut x = ((f32::from(p.x) / self.cw) as u16).min(cols - 1);
+        if x > 0 && s.cell(y, x).is_some_and(|cell| cell.is_wide_continuation()) {
+            x -= 1;
+        }
+        let pos = (i32::from(y) - s.scrollback() as i32, x);
+        if !drag {
+            self.selection = Some(Selection {
+                anchor: pos,
+                head: pos,
+                drag_position: Some(position),
+            });
+        } else if let Some(sel) = &mut self.selection
+            && sel.drag_position.is_some()
+        {
+            sel.head = pos;
+            sel.drag_position = Some(position);
+        }
+    }
+    pub fn finish_selection(&mut self) {
+        if let Some(sel) = &mut self.selection {
+            sel.drag_position = None;
+            if sel.anchor == sel.head {
+                self.selection = None;
+            }
+        }
+    }
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+    pub fn selected_rows(&self) -> Option<u32> {
+        let ((first, _), (last, _)) = self.selection?.range()?;
+        Some(last.abs_diff(first) + 1)
+    }
+    pub fn selected(&mut self) -> Option<String> {
+        let ((mut start, mut left), (end, right)) = self.selection?.range()?;
+        let s = self.parser.screen_mut();
+        let (rows, cols) = s.size();
+        let saved = s.scrollback();
+        let mut text = String::new();
+        // contents_between only sees one viewport. Read successive windows
+        // and join soft-wrapped rows without inserting extra line breaks.
+        loop {
+            let top = start.min(0);
+            s.set_scrollback((-top) as usize);
+            let last = end.min(top + i32::from(rows) - 1);
+            let y = (last - top) as u16;
+            let stop = if last == end { right + 1 } else { cols };
+            text.push_str(&s.contents_between((start - top) as u16, left, y, stop));
+            if last == end {
+                break;
+            }
+            if !s.row_wrapped(y) {
+                text.push('\n');
+            }
+            start = last + 1;
+            left = 0;
+        }
+        s.set_scrollback(saved);
+        Some(text)
     }
     fn resize(&mut self, rows: u16, cols: u16) {
         self.selection = None;
@@ -204,6 +315,8 @@ impl Terminal {
         }
         let s = self.parser.screen();
         let cursor = s.cursor_position();
+        let selected = self.selection.and_then(Selection::range);
+        let offset = s.scrollback() as i32;
         let at = |y: u16, x: u16| b.origin + point(px(x as f32 * self.cw), px(y as f32 * self.lh));
         for y in 0..rows {
             let mut x = 0;
@@ -218,10 +331,8 @@ impl Terminal {
                         std::mem::swap(&mut fg, &mut bg)
                     }
                     let p = (y, x);
-                    if self
-                        .selection
-                        .is_some_and(|(a, b)| a != b && a.min(b) <= p && p <= a.max(b))
-                    {
+                    let pos = (i32::from(y) - offset, x);
+                    if selected.is_some_and(|(a, b)| a <= pos && pos <= b) {
                         bg = 0x48467b
                     }
                     if cursor == p && !s.hide_cursor() && s.scrollback() == 0 {
@@ -339,6 +450,142 @@ pub fn key_bytes(key: &Keystroke, app: bool) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn numbered(rows: u16, lines: u16) -> Terminal {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut t = Terminal::new(tx);
+        t.resize(rows, 12);
+        let text = (0..lines)
+            .map(|n| format!("line {n:04}"))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        t.parser.process(text.as_bytes());
+        t
+    }
+
+    fn cell(y: u16, x: u16) -> Point<Pixels> {
+        point(px(x as f32 * 9. + 1.), px(y as f32 * 22. + 1.))
+    }
+
+    #[::core::prelude::v1::test]
+    fn scroll_keeps_selection_offscreen() {
+        let mut t = numbered(4, 32);
+        t.select(cell(1, 5), false);
+        t.select(cell(2, 3), true);
+        t.finish_selection();
+        assert_eq!(t.selected().as_deref(), Some("0029\nline"));
+        for offset in [20, 28, 3, 0] {
+            t.scroll(offset - t.parser.screen().scrollback() as i32);
+            assert_eq!(t.selected().as_deref(), Some("0029\nline"));
+            assert_eq!(t.selected_rows(), Some(2));
+            assert_eq!(t.parser.screen().scrollback(), offset as usize);
+        }
+        assert!(t.find("0013"));
+        t.scroll(-5001);
+        assert_eq!(t.selected().as_deref(), Some("line 0013"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn drag_across_viewports_in_both_directions() {
+        let mut t = numbered(3, 13);
+        let expected = (0..13)
+            .map(|n| format!("line {n:04}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        t.select(cell(2, 8), false);
+        t.wheel(500);
+        t.wheel(1);
+        t.select(cell(0, 0), true);
+        t.finish_selection();
+        assert_eq!(t.selected().as_deref(), Some(expected.as_str()));
+        assert_eq!(t.parser.screen().scrollback(), 10);
+        t.select(cell(0, 0), false);
+        t.select(cell(2, 8), true);
+        // Wheel alone, no pointer movement, extends to the new bottom row.
+        t.wheel(-500);
+        t.finish_selection();
+        assert_eq!(t.selected().as_deref(), Some(expected.as_str()));
+        assert_eq!(t.parser.screen().scrollback(), 0);
+        t.scroll(5);
+        t.select(cell(0, 4), true); // a drag that began elsewhere
+        assert_eq!(t.selected().as_deref(), Some(expected.as_str()));
+        t.select(cell(0, 4), false);
+        t.finish_selection();
+        t.scroll(-5);
+        assert_eq!(t.selected_rows(), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn copy_preserves_wide_cells_blank_lines_and_soft_wraps() {
+        let mut t = numbered(2, 0);
+        let text = "天空旅人\r\n\r\nabcdefghijklmnopqrstuvwx123456\r\n终点";
+        t.output(text.as_bytes());
+        t.scroll(50);
+        t.select(cell(0, 1), false); // second half of 天
+        t.scroll(-50);
+        t.select(cell(1, 3), true);
+        t.finish_selection();
+        t.scroll(1);
+        assert_eq!(t.selected(), Some(text.replace("\r\n", "\n")));
+        assert_eq!(t.parser.screen().scrollback(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn incoming_output_tracks_rows_until_history_eviction() {
+        let mut t = numbered(3, 3);
+        t.select(cell(0, 5), false);
+        t.select(cell(1, 8), true);
+        t.finish_selection();
+        t.output(b"\r\nnext");
+        assert_eq!(t.selected().as_deref(), Some("0000\nline 0001"));
+        assert_eq!(t.parser.screen().scrollback(), 0);
+        t.scroll(1);
+        t.output(b"\r\nnext");
+        assert_eq!(t.parser.screen().scrollback(), 2);
+        assert_eq!(t.selected().as_deref(), Some("0000\nline 0001"));
+        let mut t = numbered(3, HISTORY as u16 + 3);
+        t.scroll(5000);
+        t.select(cell(1, 0), false);
+        t.select(cell(1, 8), true);
+        t.finish_selection();
+        t.output(b"\r\nnext");
+        assert_eq!(t.selected().as_deref(), Some("line 0001"));
+        t.output(b"\r\nnext");
+        assert_eq!(t.selected_rows(), None);
+        assert_eq!(t.parser.screen().scrollback(), HISTORY);
+    }
+
+    #[::core::prelude::v1::test]
+    fn wheel_drag_uses_the_cell_now_under_the_pointer() {
+        let mut t = numbered(2, 0);
+        t.output("天空\r\nabc\r\ndef".as_bytes());
+        t.select(cell(1, 2), false);
+        t.select(cell(0, 1), true);
+        t.wheel(1);
+        assert_eq!(t.selected().as_deref(), Some("天空\nabc\ndef"));
+        t.wheel(-1);
+        assert_eq!(t.selected().as_deref(), Some("bc\ndef"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn alternate_screen_wheel_respects_active_selection() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut t = Terminal::new(tx);
+        t.output(b"\x1b[?1049hhello");
+        t.select(cell(0, 0), false);
+        t.select(cell(0, 4), true);
+        t.finish_selection();
+        t.wheel(3);
+        assert_eq!(t.selected().as_deref(), Some("hello"));
+        assert!(rx.try_recv().is_err());
+        t.clear_selection();
+        t.wheel(-3);
+        assert!(matches!(rx.try_recv(), Ok(Control::Input(bytes)) if bytes == b"\x1b[B"));
+        t.select(cell(0, 0), false);
+        t.select(cell(0, 4), true);
+        t.output(b"\x1b[?1049l");
+        assert_eq!(t.selected_rows(), None);
+    }
+
     #[::core::prelude::v1::test]
     fn screen() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
