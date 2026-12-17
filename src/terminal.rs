@@ -76,6 +76,9 @@ pub fn draw_text(
         .shape_line(s.into(), px(size), &[run], fixed);
     let _ = line.paint(pos, px(height), w, cx);
 }
+fn separate_cell(c: &vt100::Cell) -> bool {
+    c.is_wide() || !c.contents().is_ascii() || c.contents().len() > 1
+}
 fn width(font: f32) -> f32 {
     (font * 0.55).round()
 }
@@ -319,6 +322,25 @@ impl Terminal {
         let offset = s.scrollback() as i32;
         let at = |y: u16, x: u16| b.origin + point(px(x as f32 * self.cw), px(y as f32 * self.lh));
         for y in 0..rows {
+            let row = i32::from(y) - offset;
+            // Selection is a background overlay only. Never change shaping
+            // boundaries when it starts or ends inside a text run.
+            let highlight = selected.and_then(|((r1, c1), (r2, c2))| {
+                if !(r1..=r2).contains(&row) {
+                    return None;
+                }
+                let left = if r1 == row { c1 } else { 0 };
+                let end = if r2 == row {
+                    c2 + if s.cell(y, c2).is_some_and(|c| c.is_wide()) {
+                        2
+                    } else {
+                        1
+                    }
+                } else {
+                    cols
+                };
+                Some(left..end)
+            });
             let mut x = 0;
             while x < cols {
                 let style = |x: u16| {
@@ -331,10 +353,6 @@ impl Terminal {
                         std::mem::swap(&mut fg, &mut bg)
                     }
                     let p = (y, x);
-                    let pos = (i32::from(y) - offset, x);
-                    if selected.is_some_and(|(a, b)| a <= pos && pos <= b) {
-                        bg = 0x48467b
-                    }
                     if cursor == p && !s.hide_cursor() && s.scrollback() == 0 {
                         bg = accent;
                         fg = INK
@@ -349,7 +367,10 @@ impl Terminal {
                         x = cols;
                         break;
                     };
-                    if c.is_wide() && x != start {
+                    // Keep fallback glyphs and combining sequences in their
+                    // own terminal cell so they cannot shift following ASCII.
+                    let separate = separate_cell(c);
+                    if separate && x != start {
                         break;
                     }
                     if !c.is_wide_continuation() {
@@ -362,6 +383,8 @@ impl Terminal {
                     x += 1;
                     if c.is_wide() {
                         x = (x + 1).min(cols);
+                    }
+                    if separate {
                         break;
                     }
                 }
@@ -369,6 +392,19 @@ impl Terminal {
                 let width = px((x - start) as f32 * self.cw);
                 if bg != INK {
                     w.paint_quad(fill(Bounds::new(origin, size(width, px(self.lh))), rgb(bg)))
+                }
+                if let Some(span) = &highlight {
+                    let left = span.start.max(start);
+                    let right = span.end.min(x);
+                    if left < right && !(cursor == (y, start) && !s.hide_cursor() && offset == 0) {
+                        w.paint_quad(fill(
+                            Bounds::new(
+                                at(y, left),
+                                size(px((right - left) as f32 * self.cw), px(self.lh)),
+                            ),
+                            rgb(0x48467b),
+                        ));
+                    }
                 }
                 if underline {
                     w.paint_quad(fill(
@@ -586,6 +622,33 @@ mod tests {
         assert_eq!(t.selected_rows(), None);
     }
 
+    #[::core::prelude::v1::test]
+    fn mixed_width_runs_are_independent_of_highlight() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut t = Terminal::new(tx);
+        t.output("系统  Ubuntu 26.04.1 LTS · 7.0.0-48-generic".as_bytes());
+        let isolated = |term: &Terminal| {
+            (0..48)
+                .filter(|&x| separate_cell(term.parser.screen().cell(0, x).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let before = isolated(&t);
+        let dot = before
+            .iter()
+            .copied()
+            .find(|x| t.parser.screen().cell(0, *x).unwrap().contents() == "·")
+            .unwrap();
+        assert_eq!(dot, 25);
+        assert!(!before.contains(&(dot + 2)));
+        t.select(cell(0, 6), false);
+        t.select(cell(0, 40), true);
+        t.finish_selection();
+        assert_eq!(isolated(&t), before);
+        assert_eq!(
+            t.selected().as_deref(),
+            Some("Ubuntu 26.04.1 LTS · 7.0.0-48-gener")
+        );
+    }
     #[::core::prelude::v1::test]
     fn screen() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();

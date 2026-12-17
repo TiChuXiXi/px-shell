@@ -31,13 +31,20 @@ tick=0
 async def session(p):
     global tick
     if p.command:
+        if 'ps -e -o pid=' in p.command:
+            names=['postgres','nginx','redis-server','php-fpm','node','systemd','sshd','worker pool','星港网关']
+            for i in range(91):
+                cpu=(i*17+tick)%123/10 if i>0 else 134.8
+                mem=(i*23)%50/10 if i!=1 else 9.6
+                p.stdout.write(f'{804+i} {"sky" if i%3 else "root"} {"Sl" if i%4 else "R"} {cpu:.1f} {mem:.1f} {int(mem*83886)} 01:14:{i%60:02d} {names[i%len(names)]}\n')
+            p.exit(0);return
         if 'du -kx' in p.command:
             p.stdout.write('20971520\t/usr\n16777216\t/var\n8388608\t/home\n4194304\t/opt\n50331648\t/\n')
             p.exit(0);return
         if '/proc/stat' not in p.command:
             p.exit(1);return
         tick+=1
-        p.stdout.write(f'{5000+tick*300} {3500+tick*215+int(40*math.sin(tick))}\n8388608 {5203000+int(910000*math.sin(tick/2))}\n104857600 50331648\n{343434+432130*tick} {555000+114200*tick}\n{1157820+tick*3}\n0.32 0.24 0.18\nCOMMAND %CPU %MEM\nnginx 4.2 1.8\npostgres 3.1 8.6\nnode 2.7 2.2\nredis-server 1.1 0.9\nsshd 0.4 0.8\nsystemd 0.1 0.2\n')
+        p.stdout.write(f'{5000+tick*300} {3500+tick*215+int(40*math.sin(tick))}\n8388608 {5203000+int(910000*math.sin(tick/2))}\n104857600 50331648\n{343434+432130*tick+int(330000*math.cos(tick))} {555000+114200*tick+int(125000*math.sin(tick))}\n{1157820+tick*3}\n0.32 0.24 0.18\nCOMMAND %CPU %MEM\nnginx 4.2 1.8\npostgres 3.1 8.6\nnode 2.7 2.2\nredis-server 1.1 0.9\nsshd 0.4 0.8\nsystemd 0.1 0.2\n')
         p.exit(0);return
     p.stdout.write('\x1b[1;36m  ╭─────────────────────────────────────╮\n  │  SKY STATION   /   SSH LAB          │\n  ╰─────────────────────────────────────╯\x1b[0m\n\n  Welcome to \x1b[1;33mPX Shell\x1b[0m   ·   local SSH demonstration\n  \x1b[90mLinux 6.8   x86_64    /    SFTP ready\x1b[0m\n\n')
     prompt=True
@@ -51,7 +58,8 @@ async def session(p):
         if not s or s.strip()=='exit':break
         prompt=True
         cmd=s.strip()
-        answers={'ls':'\x1b[34mbackups/    config/    logs/    www/\x1b[0m    status.txt    welcome.md',
+        answers={'overview':'设备  HPE CL2100 Gen10\n系统  Ubuntu 26.04.1 LTS · 7.0.0-48-generic\n校验  ABC · DEF — GH  终端  0123456789',
+                 'ls':'\x1b[34mbackups/    config/    logs/    www/\x1b[0m    status.txt    welcome.md',
                  'pwd':'/','whoami':'pilot','uptime':'13:42:22 up 13 days, 9:37, 1 user, load average: 0.32, 0.24, 0.18',
                  'df -h':'Filesystem     Size  Used Avail Use% Mounted on\n/dev/vda1       80G   38G   42G  48% /\ntmpfs          4.0G  4.0M  4.0G   1% /run',
                  'uname -a && uptime':'Linux sky-station 6.8 x86_64 GNU/Linux\n13:42:22 up 13 days, 9:37, 1 user, load average: 0.32, 0.24, 0.18',

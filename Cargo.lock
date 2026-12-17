@@ -4202,7 +4202,7 @@ dependencies = [
 
 [[package]]
 name = "px-shell"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -4214,8 +4214,10 @@ dependencies = [
  "rfd",
  "russh",
  "russh-sftp",
+ "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "unicode-width",

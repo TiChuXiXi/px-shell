@@ -6,7 +6,7 @@
 
 **一个主机簿管理 SSH 和 Windows 远程桌面。双击主机连接，终端、文件和监控随标签切换。**
 
-[下载 Windows x64 版](https://github.com/TiChuXiXi/px-shell/releases/download/v0.3.1/PX-Shell-v0.3.1-Windows-x64.zip)　·　[播放 34 秒宣传片](docs/px-shell.mp4)　·　[使用指南](docs/QUICKSTART.md)
+[Windows x64 安装版](https://github.com/TiChuXiXi/px-shell/releases/download/v0.4.0/PX-Shell-v0.4.0-Windows-x64-Setup.exe)　·　[便携 ZIP](https://github.com/TiChuXiXi/px-shell/releases/download/v0.4.0/PX-Shell-v0.4.0-Windows-x64.zip)　·　[播放 34 秒宣传片](docs/px-shell.mp4)　·　[使用指南](docs/QUICKSTART.md)
 
 [![PX Shell 宣传片动态预览，点击播放带音乐的高清版](docs/preview.gif)](https://github.com/TiChuXiXi/px-shell/blob/main/docs/px-shell.mp4)
 
@@ -22,7 +22,7 @@ PX Shell 是为 Windows 10 和 Windows 11 x64 设计的 Rust + GPUI 桌面应用
 
 ## 第一次使用
 
-1. 从 [Releases](https://github.com/TiChuXiXi/px-shell/releases) 下载 ZIP，解压后运行 `px-shell.exe`。免安装，图标、像素场景和着色器已打包进程序。
+1. 在 [Releases](https://github.com/TiChuXiXi/px-shell/releases) 下载 `Setup.exe`，默认创建桌面快捷方式，也可以从开始菜单打开。覆盖更新时会沿用上次的勾选状态。也可以解压便携 ZIP，直接运行 `px-shell.exe`。安装版与便携版默认使用同一份主机簿。
 2. 点击「新建连接」，选择「SSH 终端」，或在搜索框输入 `dev@example.org:2222`。选择密码或私钥，填写组名和备注。
 3. 通过可信渠道核对首次连接显示的 SHA-256 主机指纹，再点击「信任并连接」。选中「记住凭据」后，下次可双击主机登录。单击只选中主机，也可以点右侧的「连接」。
 
@@ -52,6 +52,16 @@ PX Shell 是为 Windows 10 和 Windows 11 x64 设计的 Rust + GPUI 桌面应用
 SSH 通信通过 `russh` 和 `russh-sftp` 在进程内完成。终端、SFTP 和 Linux 指标采集分别使用同一 SSH 连接中的独立通道。可以收起文件区、调整高度或单独关闭监控。SSH 登录无需安装本地 OpenSSH 客户端。
 
 宣传片展示首版界面。演示和截图使用实际客户端，连接的是仓库内的 [回环测试服务](scripts/fixture.py)。服务器名称、终端响应和监控指标是演示数据。新安装时主机簿为空。
+
+### 查看性能和进程
+
+SSH 会话顶部可以切换「命令行」「性能趋势」和「进程列表」。切换视图保持会话连接，按 Esc 返回命令行。性能页显示 CPU、内存、根分区与网络收发的最近 12、24 或 48 次采样。
+
+![性能趋势与网络收发](docs/performance.png)
+
+进程页显示远端 `ps -e` 可见的全部进程。点击 PID、CPU、内存或常驻内存列名切换排序方向，按 `Ctrl+F` 搜索进程名、用户或 PID。可暂停刷新，离开页面后停止定时拉取完整列表。CPU 采用 Linux procps 的进程平均占用，多核可能超过 100%。单次进程列表上限为 8 MiB。
+
+![进程列表与资源排序](docs/processes.png)
 
 ### 跨屏选择终端输出
 
@@ -84,6 +94,12 @@ SFTP 默认显示隐藏文件。选中文件，点击「预览」并按 `Ctrl+F`
 | `Ctrl+F` | 在只读阅读器中聚焦全文搜索，回车开始 |
 | `PgUp` / `PgDn` | 只读预览中读取上一页 / 下一页 |
 
+## 安装、更新与卸载
+
+安装版按当前用户安装在 `%LOCALAPPDATA%\Programs\PX Shell`，支持覆盖更新，保留已有主机簿和偏好。在「偏好设置」手动检查 GitHub 正式版，下载后和启动前均核对 SHA-256。关闭所有会话后选择「退出并安装」。便携版也可以通过此入口转为安装版，继续便携使用可直接下载新版 ZIP。
+
+在 Windows 设置的应用列表中卸载。默认保留主机簿，若勾选清除，便携版共用的默认主机簿也会删除。外部私钥、已下载的远程文件和 `PX_SHELL_HOME` 自定义目录会保留。可在「偏好设置」清理更新安装包。
+
 ## 数据与适用范围
 
 - 配置位于 `%APPDATA%\PX Shell\book.json`。密码和私钥口令默认不保存。选择记住后使用当前 Windows 用户的 DPAPI 加密。主机信息、密钥路径、备注、快捷命令和指纹是明文。请勿在备注、快捷命令中放置口令。
@@ -106,7 +122,7 @@ cargo test --locked --release
 cargo clippy --locked --release --all-targets -- -D warnings
 ```
 
-运行 `.\scripts\release.ps1` 可生成 ZIP、依赖声明和校验值。打包脚本需要 Python 3。资源已签入仓库，重新绘制可安装 Pillow 后运行 `python scripts/pixels.py`。
+运行 `.\scripts\release.ps1` 可生成安装程序、ZIP、依赖声明和校验值。打包需要 Python 3 和 NSIS 3.13。将 `makensis.exe` 加入 PATH 或设置 `$env:PX_MAKENSIS` 为其完整路径。资源已签入仓库，重新绘制可安装 Pillow 后运行 `python scripts/pixels.py`。
 
 ### 本机回环测试
 
@@ -125,4 +141,4 @@ $env:PX_FIXTURE = "$PWD\.work\fixture"
 cargo test --release --locked -- --include-ignored
 ```
 
-回环测试覆盖指纹核对与变更拦截、密码和私钥登录、PTY 数据、监控解析、SFTP 上传下载逐字节比对（含 150 MiB 下载）、1 GiB 文件首中末页、末页关键词搜索、跨块匹配、超限处理、重名保护、远程编辑冲突检测及清理。大文件测试建议预留 2 GiB 可用磁盘空间。结束后在窗口一按 `Ctrl+C` 停止测试服务。
+回环测试覆盖指纹核对与变更拦截、密码和私钥登录、PTY 数据、监控解析、进程列表、SFTP 上传下载逐字节比对（含 150 MiB 下载）、1 GiB 文件首中末页、末页关键词搜索、跨块匹配、超限处理、重名保护、远程编辑冲突检测及清理。大文件测试建议预留 2 GiB 可用磁盘空间。结束后在窗口一按 `Ctrl+C` 停止测试服务。

@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod dashboard;
 mod dialogs;
 mod input;
 mod native;
@@ -9,8 +10,10 @@ mod remote;
 mod sessions;
 mod store;
 mod terminal;
+mod update;
 mod view;
 
+use dashboard::{Board, Pane};
 use gpui::{prelude::*, *};
 use input::Editor;
 use remote::{Bus, Control, Event, Login, Op, Stats};
@@ -26,6 +29,7 @@ use zeroize::{Zeroize, Zeroizing};
 type Cx<'a> = Context<'a, Desk>;
 const SEARCH: usize = 8;
 const BAR: usize = 9;
+const PROCESS_FILTER: usize = 10;
 const NAME: usize = 0;
 const ADDR: usize = 1;
 const PORT: usize = 2;
@@ -81,6 +85,7 @@ struct Tab {
     files: Vec<remote::Entry>,
     selected: Option<usize>,
     file_status: String,
+    board: Board,
     stats: Stats,
     samples: VecDeque<Stats>,
     monitor_error: String,
@@ -120,6 +125,7 @@ impl Tab {
 type Question = (usize, String, tokio::sync::oneshot::Sender<bool>);
 struct Desk {
     focus: FocusHandle,
+    update: update::Update,
     book: Book,
     read_only: bool,
     picking: bool,
@@ -212,6 +218,7 @@ impl Desk {
         let read_only = load.is_err();
         let mut desk = Self {
             focus,
+            update: Default::default(),
             book: load.unwrap_or_default(),
             read_only,
             picking: false,
@@ -291,6 +298,10 @@ impl Desk {
             }
             Event::Output(bytes) => t.term.output(&bytes),
             Event::Closed(s) => {
+                t.board.pane = Pane::Terminal;
+                if self.active == Some(idx) && self.edit.active == Some(PROCESS_FILTER) {
+                    self.edit.blur();
+                }
                 t.online = false;
                 t.error = s;
                 if self.active == Some(idx) && matches!(self.dialog, Some(Dialog::Preview(..))) {
@@ -351,6 +362,11 @@ impl Desk {
                     self.edit.move_to(0, false)
                 } else {
                     self.say("请回到原会话重新打开文件")
+                }
+            }
+            Event::Processes(list) => {
+                if t.board.pane == Pane::Processes && !t.board.paused {
+                    t.board.receive(list);
                 }
             }
             Event::Sample(s) => {
@@ -435,6 +451,10 @@ impl Desk {
     }
     fn switch(&mut self, index: Option<usize>) {
         if let Some(i) = self.active {
+            self.tabs[i].board.filter = std::mem::take(&mut self.edit.values[PROCESS_FILTER]);
+            if self.tabs[i].board.pane == Pane::Processes {
+                self.tabs[i].send(Control::Processes(false));
+            }
             self.tabs[i].draft = std::mem::take(&mut self.edit.values[BAR])
         }
         self.edit.blur();
@@ -442,6 +462,10 @@ impl Desk {
         self.edit.values[BAR].clear();
         self.history_at = 0;
         if let Some(i) = index {
+            self.edit.values[PROCESS_FILTER] = std::mem::take(&mut self.tabs[i].board.filter);
+            if self.tabs[i].board.pane == Pane::Processes && !self.tabs[i].board.paused {
+                self.tabs[i].send(Control::Processes(true));
+            }
             self.edit.values[BAR] = std::mem::take(&mut self.tabs[i].draft);
             self.tab_first = i.saturating_sub(1)
         }
@@ -496,6 +520,7 @@ impl Desk {
             files: vec![],
             selected: None,
             file_status: String::new(),
+            board: Board::default(),
             stats: Stats::default(),
             samples: VecDeque::new(),
             monitor_error: String::new(),

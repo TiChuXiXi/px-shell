@@ -855,6 +855,7 @@ impl Desk {
                     .child(btn("−",SUB,cx,|d,_,_|d.font(-1))).child(mono(format!("{} px",self.book.font),a,15.)).child(btn("＋",SUB,cx,|d,_,_|d.font(1))))
                 .child(sep()).child(row().child(title("像素场景与会话动效")).child(space()).child(btn(if self.book.motion{"已开启"}else{"已关闭"},a,cx,|d,_,_|{d.book.motion = !d.book.motion;d.save()})))
                 .child(sep()).child(row().child(title("新会话自动采集 Linux 性能数据")).child(space()).child(btn(if self.book.monitor{"已开启"}else{"已关闭"},a,cx,|d,_,_|{d.book.monitor = !d.book.monitor;d.save()}))))
+            .child(self.updates(cx))
             .child(title("信任的主机")).child(keys).child(sep()).child(title("键盘快捷键"))
             .child(label("Ctrl+N 新建连接    Ctrl+K 搜索    Ctrl+Tab 切换会话    Ctrl+Shift+W 关闭会话",SUB,14.))
             .child(label("Ctrl+Shift+C / V 复制与粘贴    Ctrl+Shift+F 查找    Ctrl+S 保存远程文本    Esc 返回终端",SUB,14.))
@@ -943,7 +944,9 @@ impl Render for Desk {
                     ))
                     .child(space())
                     .when_some(
-                        self.active.and_then(|i| self.tabs[i].term.selected_rows()),
+                        self.active
+                            .filter(|&i| self.tabs[i].board.pane == Pane::Terminal)
+                            .and_then(|i| self.tabs[i].term.selected_rows()),
                         |s, rows| {
                             s.child(label(
                                 format!("已选 {rows} 行   ·   Ctrl+Shift+C 复制"),

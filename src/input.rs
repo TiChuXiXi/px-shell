@@ -5,14 +5,14 @@ use view::{BORDER, DIM, TEXT, base};
 
 #[derive(Default)]
 pub struct Editor {
-    pub values: [String; 10],
+    pub values: [String; 11],
     pub active: Option<usize>,
     cursor: usize,
     anchor: usize,
     marked: String,
     mark_epoch: u64,
-    bounds: [Bounds<Pixels>; 10],
-    scroll: [(usize, usize); 10],
+    bounds: [Bounds<Pixels>; 11],
+    scroll: [(usize, usize); 11],
 }
 impl Editor {
     pub fn marked(&self) -> &str {
@@ -244,6 +244,10 @@ fn cw(c: char, mask: bool) -> usize {
 }
 
 impl Desk {
+    fn terminal_active(&self) -> Option<usize> {
+        self.active
+            .filter(|&i| self.tabs[i].board.pane == Pane::Terminal)
+    }
     fn insert(&mut self, s: &str) {
         if self.picking || s.is_empty() {
             return;
@@ -252,7 +256,7 @@ impl Desk {
             self.edit
                 .replace(s, matches!(self.dialog, Some(Dialog::Edit(_))))
         } else if self.dialog.is_none()
-            && let Some(i) = self.active
+            && let Some(i) = self.terminal_active()
         {
             self.tabs[i].term.input(s.as_bytes().to_vec())
         }
@@ -262,7 +266,7 @@ impl Desk {
             if self.edit.active.is_some() {
                 self.insert(&s)
             } else if self.dialog.is_none()
-                && let Some(i) = self.active
+                && let Some(i) = self.terminal_active()
             {
                 if s.contains(['\r', '\n']) {
                     self.open(Dialog::Paste(s))
@@ -305,7 +309,28 @@ impl Desk {
             if next != *index {
                 self.preview_page(path.clone(), next)
             }
-        } else if self.dialog.is_none() && ctrl && m.shift && k == "f" && self.active.is_some() {
+        } else if self.dialog.is_none()
+            && k == "escape"
+            && self.edit.active.is_none()
+            && let Some(i) = self.active
+            && self.tabs[i].board.pane != Pane::Terminal
+        {
+            self.pane(i, Pane::Terminal)
+        } else if self.dialog.is_none()
+            && ctrl
+            && k == "f"
+            && self
+                .active
+                .is_some_and(|i| self.tabs[i].board.pane == Pane::Processes)
+        {
+            self.edit.focus(PROCESS_FILTER);
+            self.edit.anchor = 0;
+        } else if self.dialog.is_none()
+            && ctrl
+            && m.shift
+            && k == "f"
+            && self.terminal_active().is_some()
+        {
             self.open(Dialog::Find);
             self.edit.focus(0)
         } else if self.dialog.is_none() && ctrl && k == "n" {
@@ -411,7 +436,7 @@ impl Desk {
                 }
             }
         } else if self.dialog.is_none()
-            && let Some(i) = self.active
+            && let Some(i) = self.terminal_active()
         {
             let term = &mut self.tabs[i].term;
             if ctrl && k == "c" && (m.shift || term.selected_rows().is_some()) {
@@ -514,7 +539,7 @@ impl Desk {
         if self.dialog.is_some() {
             return None;
         }
-        self.active.map(|i| self.tabs[i].term.caret())
+        self.terminal_active().map(|i| self.tabs[i].term.caret())
     }
     pub fn input_handler(&self, cx: &Cx) -> impl IntoElement + use<> {
         let entity = cx.entity();
@@ -524,7 +549,8 @@ impl Desk {
             move |b, _, w, cx| {
                 let d = entity.read(cx);
                 native::caret(w, d.insertion_point());
-                if d.edit.active.is_none() && (d.dialog.is_some() || d.active.is_none()) {
+                if d.edit.active.is_none() && (d.dialog.is_some() || d.terminal_active().is_none())
+                {
                     return;
                 }
                 let target = if let Some(i) = d.edit.active {

@@ -640,11 +640,22 @@ impl Desk {
                     14.,
                 )
                 .truncate()
-                .flex_1(),
+                .min_w_0()
+                .w(px(
+                    (f32::from(w.viewport_size().width) - 714.).clamp(154., 192.)
+                ))
+                .flex_shrink_0(),
             )
-            .when(self.book.motion && t.online, |s| {
-                s.child(pixel::signal(self.frame, a))
-            })
+            .when(t.host.is_some(), |s| s.child(self.pane_tabs(i, cx)))
+            .child(space())
+            .when(
+                self.book.motion && t.online && f32::from(w.viewport_size().width) > 1100.,
+                |s| s.child(pixel::signal(self.frame, a)),
+            );
+        if t.board.pane != Pane::Terminal && t.error.is_empty() {
+            return col().size_full().child(header).child(self.dashboard(i, cx));
+        }
+        header = header
             .child(text_btn("A−", SUB, cx, |d, _, _| d.font(-1)))
             .child(text_btn("A＋", SUB, cx, |d, _, _| d.font(1)))
             .child(text_btn("查找", SUB, cx, |d, _, _| {
@@ -665,7 +676,7 @@ impl Desk {
             let id = host.id;
             header = header
                 .child(btn(
-                    "监控",
+                    "侧栏",
                     if t.show_monitor { a } else { DIM },
                     cx,
                     move |d, _, _| {
@@ -682,12 +693,7 @@ impl Desk {
                 ))
                 .child(text_btn("＋ 会话", a, cx, move |d, _, _| d.connect(id)))
         }
-        let mut main = col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(rgb(terminal::INK))
-            .child(header);
+        let mut main = col().flex_1().min_w_0().h_full().bg(rgb(terminal::INK));
         if !t.error.is_empty() {
             let id = t.host.as_ref().map(|h| h.id);
             main = main.child(
@@ -818,9 +824,13 @@ impl Desk {
         if t.show_files {
             main = main.child(self.files(i, w, cx))
         }
-        row()
-            .size_full()
-            .when(t.show_monitor, |s| s.child(self.monitor(i, cx)))
-            .child(main)
+        col().size_full().child(header).child(
+            row()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .when(t.show_monitor, |s| s.child(self.monitor(i, cx)))
+                .child(main),
+        )
     }
 }

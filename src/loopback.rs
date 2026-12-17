@@ -66,6 +66,15 @@ async fn loopback() {
             _ => unreachable!(),
         }
     }
+    client.send(Control::Processes(true)).unwrap();
+    let Event::Processes(processes) = until(&rx, |e| matches!(e, Event::Processes(_))).await else {
+        unreachable!()
+    };
+    let processes = processes.unwrap();
+    assert_eq!(processes.len(), 91);
+    assert_eq!(processes[7].name, "worker pool");
+    assert_eq!(processes[0].cpu, 134.8);
+    client.send(Control::Processes(false)).unwrap();
     client.send(Control::DiskUsage).unwrap();
     let Event::DiskUsage(usage) = until(&rx, |e| matches!(e, Event::DiskUsage(_))).await else {
         unreachable!()
@@ -296,4 +305,23 @@ async fn large_files() {
         |e| matches!(e,Event::Preview(_,_,Err(s)) if s.contains("下载")),
     )
     .await;
+    // On Windows, wait for the test server to release the SFTP file handles
+    // before TempDir tries to remove the large files.
+    drop(log);
+    drop(client);
+    let _ = timeout(Duration::from_secs(4), async {
+        while let Ok((_, event)) = rx.recv().await {
+            if matches!(event, Event::Closed(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+    for _ in 0..40 {
+        if std::fs::remove_file(remote.path().join("log")).is_ok() {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    remote.close().unwrap();
 }

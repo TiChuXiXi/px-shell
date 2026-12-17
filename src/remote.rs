@@ -23,6 +23,7 @@ pub enum Control {
     Size(u16, u16),
     File(Op),
     Monitor(bool),
+    Processes(bool),
     DiskUsage,
 }
 #[derive(Clone, Debug)]
@@ -57,6 +58,7 @@ pub struct Stats {
     pub uptime: u64,
     pub processes: Vec<String>,
     pub total_mb: u64,
+    pub mem_used: u64,
     pub load: String,
 }
 #[derive(Debug)]
@@ -77,6 +79,7 @@ pub enum Event {
     Matches(u64, Result<crate::preview::Batch, String>),
     Sample(Stats),
     MonitorError(String),
+    Processes(Result<Vec<Process>, String>),
 }
 pub type Bus = Sender<(usize, Event)>;
 pub type Tx = mpsc::UnboundedSender<Control>;
@@ -256,6 +259,8 @@ async fn connect(link: Link, login: Login, mut rx: Rx) -> Result<()> {
         std::future::pending::<()>().await;
     };
     let stats = observe(&ssh, &link, watch);
+    let (show_processes, process_watch) = tokio::sync::watch::channel(false);
+    let processes = observe_processes(&ssh, &link, process_watch);
     let (scan, mut requests) = mpsc::channel::<()>(1);
     let disk = async {
         while requests.recv().await.is_some() {
@@ -267,11 +272,12 @@ async fn connect(link: Link, login: Login, mut rx: Rx) -> Result<()> {
             link.send(Event::DiskUsage(result)).await;
         }
     };
-    tokio::pin!(files, stats, disk);
+    tokio::pin!(files, stats, disk, processes);
     loop {
         tokio::select! {
             _=&mut files,if replies>=2 => unreachable!(),
             _=&mut stats,if replies>=2 => unreachable!(),
+            _=&mut processes,if replies>=2 => unreachable!(),
             _=&mut disk,if replies>=2 => unreachable!(),
             event=shell.wait()=>match event{
                 Some(ChannelMsg::Data{data})|Some(ChannelMsg::ExtendedData{data,..})=>link.send(Event::Output(data.to_vec())).await,
@@ -285,6 +291,7 @@ async fn connect(link: Link, login: Login, mut rx: Rx) -> Result<()> {
                 Some(Control::Size(w,h))=>shell.window_change(w.into(),h.into(),0,0).await?,
                 Some(Control::File(op))=>{if ops.send(op).is_err(){link.send(Event::FileStatus("SFTP 未连接".into(),true)).await}},
                 Some(Control::DiskUsage)=>{let _=scan.try_send(());},
+                Some(Control::Processes(on))=>{let _=show_processes.send(on);},
                 Some(Control::Monitor(on))=>{let _=enabled.send(on);},
                 None=>break
             }
@@ -523,6 +530,7 @@ fn parse_stats(raw: &str, prev: &mut Counters, seconds: f64) -> Result<Stats> {
         ms: 0,
         uptime,
         total_mb: mem / 1024,
+        mem_used: mem.saturating_sub(avail).saturating_mul(1024),
         load: lines.next().unwrap_or_default().into(),
         processes: lines.skip(1).take(6).map(str::to_string).collect(),
     };
@@ -585,15 +593,84 @@ async fn disk_usage(ssh: &Client) -> Result<DiskUsage> {
     parse_disk(&String::from_utf8_lossy(&data), partial)
 }
 
-async fn sample(ssh: &Client) -> Result<String> {
+// Request comm only, never command lines or process environments.
+const PROCESSES: &str = "LC_ALL=C ps -e -o pid=,user:32=,stat=,pcpu=,pmem=,rss=,etime=,comm=";
+#[derive(Debug)]
+pub struct Process {
+    pub pid: u32,
+    pub user: String,
+    pub state: String,
+    pub cpu: f64,
+    pub mem: f64,
+    pub rss: u64,
+    pub elapsed: String,
+    pub name: String,
+}
+fn process_list(raw: &str) -> Result<Vec<Process>> {
+    fn parse(line: &str) -> Option<Process> {
+        let mut p = line.split_whitespace();
+        let pid = p.next()?.parse().ok()?;
+        let user = p.next()?.into();
+        let state = p.next()?.into();
+        let cpu: f64 = p.next()?.parse().ok()?;
+        let mem: f64 = p.next()?.parse().ok()?;
+        let rss = p.next()?.parse::<u64>().ok()?.checked_mul(1024)?;
+        let elapsed = p.next()?.into();
+        let name = p.collect::<Vec<_>>().join(" ");
+        if name.is_empty() || !cpu.is_finite() || !mem.is_finite() || cpu < 0. || mem < 0. {
+            return None;
+        }
+        Some(Process {
+            pid,
+            user,
+            state,
+            cpu,
+            mem,
+            rss,
+            elapsed,
+            name,
+        })
+    }
+    let list: Vec<_> = raw.lines().filter_map(parse).collect();
+    ensure!(
+        !list.is_empty(),
+        "无法读取进程，请确认远端支持 procps 的 ps -e -o"
+    );
+    Ok(list)
+}
+async fn observe_processes(ssh: &Client, link: &Link, mut on: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if !*on.borrow_and_update() {
+            if on.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        let result = timeout(
+            Duration::from_secs(10),
+            collect_text(ssh, PROCESSES, 8 << 20),
+        )
+        .await
+        .context("进程采集超时")
+        .and_then(|r| r)
+        .and_then(|s| process_list(&s))
+        .map_err(|e| format!("{e:#}"));
+        let wait = if result.is_ok() { 3 } else { 15 };
+        if *on.borrow() {
+            link.send(Event::Processes(result)).await;
+        }
+        tokio::select! {r=on.changed()=>if r.is_err(){return},_=sleep(Duration::from_secs(wait))=>{}}
+    }
+}
+async fn collect_text(ssh: &Client, command: &'static str, limit: usize) -> Result<String> {
     let mut ch = ssh.channel_open_session().await?;
-    ch.exec(true, SAMPLE).await?;
+    ch.exec(true, command).await?;
     let mut data = Vec::new();
     while let Some(msg) = ch.wait().await {
         match msg {
             ChannelMsg::Data { data: buf } => {
                 data.extend_from_slice(&buf);
-                ensure!(data.len() < 65536, "监控输出过大")
+                ensure!(data.len() <= limit, "监控输出过大")
             }
             ChannelMsg::Failure => bail!("服务器禁用了 exec"),
             ChannelMsg::Eof | ChannelMsg::Close => break,
@@ -611,7 +688,7 @@ async fn observe(ssh: &Client, link: &Link, mut on: tokio::sync::watch::Receiver
             continue;
         }
         let start = Instant::now();
-        let data = timeout(Duration::from_secs(8), sample(ssh)).await;
+        let data = timeout(Duration::from_secs(8), collect_text(ssh, SAMPLE, 65536)).await;
         let wait = if let Ok(Ok(mut s)) = data
             .map(|r| r.and_then(|text| parse_stats(&text, &mut prev, last.elapsed().as_secs_f64())))
         {
@@ -694,6 +771,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!((s.cpu, s.mem, s.down, s.up, s.disk), (20, 50, 40, 20, 40));
+    }
+    #[test]
+    fn processes_keep_names_and_multicore_percent() {
+        let rows=process_list(" 45 root S 146.3 4.5 4096 01:02 worker pool\n12 admin R 2 0.2 10 2-01:20:30 星港\n1 user S NaN 1 1 00:01 x").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "worker pool");
+        assert_eq!(rows[0].cpu, 146.3);
+        assert_eq!(rows[0].rss, 4 << 20);
+        assert_eq!(rows[1].name, "星港");
+        assert!(process_list("ps: unknown option").is_err());
     }
     #[test]
     fn directory_stats() {
