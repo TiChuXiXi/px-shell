@@ -1,7 +1,9 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod agent;
 mod dashboard;
 mod dialogs;
 mod input;
+mod mcp;
 mod native;
 mod pixel;
 mod preview;
@@ -45,6 +47,7 @@ enum Page {
     Stars,
     Recent,
     Snips,
+    Agent,
     Settings,
 }
 #[derive(Clone, PartialEq)]
@@ -70,6 +73,7 @@ enum Dialog {
     Quit,
     PickSnippet,
     Forget(String),
+    Grant(u64),
     Batch,
     Find,
     Activity,
@@ -802,6 +806,11 @@ fn main() {
         .enable_all()
         .build()
         .unwrap();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        rt.block_on(mcp::serve());
+        rt.shutdown_timeout(Duration::from_millis(300));
+        return;
+    }
     let _guard = rt.enter();
     Application::new().run(|cx: &mut App| {
         let screen = cx

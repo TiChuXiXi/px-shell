@@ -406,13 +406,13 @@ impl Desk {
                             })),
                     ),
             )
-            .child(col().px(px(13.)).flex_1().min_h_0().child(list))
+            .child(col().px(px(13.)).flex_1().min_h(px(38.)).child(list))
             .child(
                 div()
                     .relative()
                     .w_full()
                     .h(px(111.))
-                    .flex_shrink_0()
+                    .min_h_0()
                     .overflow_hidden()
                     .child(
                         self.icon("camp", 0.)
@@ -439,6 +439,7 @@ impl Desk {
                             .child(space())
                             .child(mono("PS", DIM, 12.)),
                     )
+                    .child(self.nav("link", "Agent 接入", Page::Agent, None, cx))
                     .child(self.nav("gear", "偏好设置", Page::Settings, None, cx)),
             )
     }
@@ -879,6 +880,7 @@ impl Render for Desk {
         } else {
             let body = match self.page {
                 Page::Snips => self.snippets(cx),
+                Page::Agent => self.agent_page(cx),
                 Page::Settings => self.settings(cx),
                 _ => self.library(w, cx),
             };

@@ -147,13 +147,14 @@ pub fn start(id: usize, bus: Bus, login: Option<Login>) -> Tx {
     });
     tx
 }
+pub(crate) struct Connection(Client);
 type Client = Arc<client::Handle<Handler>>;
-async fn connect(link: Link, login: Login, mut rx: Rx) -> Result<()> {
+async fn authenticate(link: Link, login: Login) -> Result<Client> {
     let Login {
         host,
         secret,
         pin,
-        monitor,
+        monitor: _,
     } = login;
     let config = client::Config {
         keepalive_interval: Some(Duration::from_secs(20)),
@@ -204,7 +205,36 @@ async fn connect(link: Link, login: Login, mut rx: Rx) -> Result<()> {
         auth.success(),
         "登录失败，请编辑连接，检查用户名、密码或私钥"
     );
-    let ssh = Arc::new(ssh);
+    Ok(Arc::new(ssh))
+}
+
+impl Connection {
+    pub async fn open(login: Login) -> Result<Self> {
+        ensure!(login.pin.is_some(), "缺少已确认的指纹");
+        let (tx, _) = async_channel::bounded(1);
+        Ok(Self(authenticate(Link(0, tx), login).await?))
+    }
+    pub fn online(&self) -> bool {
+        !self.0.is_closed()
+    }
+    pub async fn close(&self) {
+        let _ = self
+            .0
+            .disconnect(russh::Disconnect::ByApplication, "", "")
+            .await;
+    }
+    pub async fn sample(&self) -> Result<Stats> {
+        let text = collect_text(&self.0, SAMPLE, 65536).await?;
+        parse_stats(&text, &mut Counters::default(), 1.)
+    }
+    pub async fn processes(&self) -> Result<Vec<Process>> {
+        process_list(&collect_text(&self.0, PROCESSES, 8 << 20).await?)
+    }
+}
+
+async fn connect(link: Link, login: Login, mut rx: Rx) -> Result<()> {
+    let monitor = login.monitor;
+    let ssh = authenticate(link.clone(), login).await?;
     let mut shell = ssh.channel_open_session().await?;
     shell
         .request_pty(true, "xterm-256color", 96, 26, 0, 0, &[])

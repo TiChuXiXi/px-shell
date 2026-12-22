@@ -366,6 +366,7 @@ impl Desk {
                         | Dialog::DropSnippet(_)
                         | Dialog::Quit
                         | Dialog::Remove(..)
+                        | Dialog::Grant(_)
                         | Dialog::Forget(_)
                         | Dialog::Batch
                         | Dialog::Paste(_)
@@ -391,7 +392,7 @@ impl Desk {
                     }
                 }
                 "enter" if multi => self.insert("\n"),
-                "enter" if i == SEARCH => self.quick(),
+                "enter" if i == SEARCH && self.page != Page::Agent => self.quick(),
                 "enter" if i == BAR => self.run_bar(),
                 "tab" if multi => self.insert("    "),
                 "tab" if i == BAR => self.complete(),

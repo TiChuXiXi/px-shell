@@ -7,6 +7,7 @@ SetCompressor /SOLID lzma
 !include x64.nsh
 !include WinVer.nsh
 !include Win\COM.nsh
+Var previousDir
 Var desktopChoice
 Var desktopBox
 Var desktopTarget
@@ -28,10 +29,13 @@ VIAddVersionKey "LegalCopyright" "PX Shell contributors"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "..\dist\wizard.bmp"
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "..\dist\wizard.bmp"
 !define MUI_WELCOMEPAGE_TITLE "安装或更新 PX Shell  v${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "为当前 Windows 用户安装，无需管理员权限。$\r$\n$\r$\n安装和更新均保留主机簿、凭据和偏好。首次安装会直接使用便携版保存的默认配置。$\r$\n$\r$\n请先退出正在运行的 PX Shell。$\r$\n$\r$\n安装位置$\r$\n$INSTDIR"
+!define MUI_WELCOMEPAGE_TEXT "为当前 Windows 用户安装，无需管理员权限。$\r$\n$\r$\n安装和更新均保留主机簿、凭据和偏好。首次安装会直接使用便携版保存的默认配置。$\r$\n$\r$\n请先退出正在运行的 PX Shell。$\r$\n$\r$\n下一步可以选择安装位置。"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowDesktopOption
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ReadDesktopOption
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_DIRECTORYPAGE_TEXT_TOP "选择程序的安装文件夹，也可以直接输入路径。更换目录会移除旧位置的程序文件，主机簿和偏好保持不变。请选择当前用户可写的独立文件夹。"
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidateDestination
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\px-shell.exe"
 !insertmacro MUI_PAGE_FINISH
@@ -51,10 +55,44 @@ Function .onInit
     ${If} ${Errors}
         StrCpy $desktopChoice ${BST_CHECKED}
     ${EndIf}
-    ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
-    ${If} $0 != ""
-        StrCpy $INSTDIR "$0"
+    ReadRegStr $previousDir HKCU "${KEY}" "InstallLocation"
+    ${If} $previousDir != ""
+        GetFullPathName $previousDir "$previousDir"
+        ${If} $INSTDIR == "$LOCALAPPDATA\Programs\PX Shell"
+            StrCpy $INSTDIR $previousDir
+        ${EndIf}
     ${EndIf}
+FunctionEnd
+
+Function ValidateDestination
+    ; NSIS GetFullPathName requires an existing path. A new install may
+    ; need to create the entire directory hierarchy.
+    System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r1, p 0)i.r0'
+    System::Call 'shlwapi::PathIsRootW(w r1)i.r2'
+    ${If} $0 < 4
+    ${OrIf} $0 > 220
+    ${OrIf} $2 != 0
+        MessageBox MB_ICONEXCLAMATION "请选择磁盘下的独立文件夹，路径长度不能超过 220 个字符。" /SD IDOK
+        Abort
+    ${EndIf}
+    StrCpy $INSTDIR $1
+    ${If} $INSTDIR != $previousDir
+        ${If} ${FileExists} "$INSTDIR\px-shell.exe"
+        ${OrIf} ${FileExists} "$INSTDIR\Uninstall.exe"
+        ${OrIf} ${FileExists} "$INSTDIR\QUICKSTART.md"
+        ${OrIf} ${FileExists} "$INSTDIR\THIRD-PARTY-NOTICES.txt"
+            MessageBox MB_ICONEXCLAMATION "此处已有同名文件。请选择其他文件夹，以免覆盖已有程序或文档。" /SD IDOK
+            Abort
+        ${EndIf}
+    ${EndIf}
+    ClearErrors
+    CreateDirectory "$INSTDIR"
+    GetTempFileName $0 "$INSTDIR"
+    ${If} ${Errors}
+        MessageBox MB_ICONEXCLAMATION "无法写入该文件夹，请选择当前用户有写入权限的位置。" /SD IDOK
+        Abort
+    ${EndIf}
+    Delete "$0"
 FunctionEnd
 
 Function ShowDesktopOption
@@ -91,11 +129,11 @@ FunctionEnd
     ${EndIf}
 !macroend
 
-!macro CheckClosed
+!macro CheckClosed dir
     retry:
-    IfFileExists "$INSTDIR\px-shell.exe" 0 ready
+    IfFileExists "${dir}\px-shell.exe" 0 ready
     ClearErrors
-    FileOpen $0 "$INSTDIR\px-shell.exe" a
+    FileOpen $0 "${dir}\px-shell.exe" a
     IfErrors 0 closefile
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "请退出 PX Shell 后重试。" /SD IDCANCEL IDRETRY retry
     Abort
@@ -106,7 +144,11 @@ FunctionEnd
 
 Section
     SetShellVarContext current
-    !insertmacro CheckClosed
+    IfSilent 0 +2
+    Call ValidateDestination
+    ${If} $previousDir != ""
+        !insertmacro CheckClosed "$previousDir"
+    ${EndIf}
     SetOutPath "$INSTDIR"
     SetOverwrite on
     File "..\dist\px-shell.exe"
@@ -115,6 +157,11 @@ Section
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     CreateShortCut "$SMPROGRAMS\PX Shell.lnk" "$INSTDIR\px-shell.exe"
     !insertmacro ReadDesktopTarget
+    ${If} $previousDir != ""
+    ${AndIf} $previousDir != $INSTDIR
+    ${AndIf} $desktopTarget == "$previousDir\px-shell.exe"
+        Delete "${DESKTOP_LINK}"
+    ${EndIf}
     ${If} $desktopChoice == ${BST_CHECKED}
         ${IfNot} ${FileExists} "${DESKTOP_LINK}"
             ClearErrors
@@ -139,6 +186,21 @@ Section
     WriteRegStr HKCU "${KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
     WriteRegDWORD HKCU "${KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
+    ${If} $previousDir != ""
+    ${AndIf} $previousDir != $INSTDIR
+    ${AndIf} ${FileExists} "$previousDir\Uninstall.exe"
+    ${AndIf} ${FileExists} "$previousDir\px-shell.exe"
+        ; Avoid removing the new files if two paths refer to the same folder.
+        GetFullPathName /SHORT $0 "$previousDir"
+        GetFullPathName /SHORT $1 "$INSTDIR"
+        ${If} $0 != $1
+            Delete "$previousDir\px-shell.exe"
+            Delete "$previousDir\QUICKSTART.md"
+            Delete "$previousDir\THIRD-PARTY-NOTICES.txt"
+            Delete "$previousDir\Uninstall.exe"
+            RMDir "$previousDir"
+        ${EndIf}
+    ${EndIf}
 SectionEnd
 
 Var purge
@@ -165,7 +227,7 @@ FunctionEnd
 Section "Uninstall"
     SetShellVarContext current
     SetRegView 64
-    !insertmacro CheckClosed
+    !insertmacro CheckClosed "$INSTDIR"
     !insertmacro ReadDesktopTarget
     Delete "$INSTDIR\px-shell.exe"
     IfFileExists "$INSTDIR\px-shell.exe" 0 +2

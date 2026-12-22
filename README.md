@@ -6,7 +6,7 @@
 
 **一个主机簿管理 SSH 和 Windows 远程桌面。双击主机连接，终端、文件和监控随标签切换。**
 
-[Windows x64 安装版](https://github.com/TiChuXiXi/px-shell/releases/download/v0.4.0/PX-Shell-v0.4.0-Windows-x64-Setup.exe)　·　[便携 ZIP](https://github.com/TiChuXiXi/px-shell/releases/download/v0.4.0/PX-Shell-v0.4.0-Windows-x64.zip)　·　[播放 34 秒宣传片](docs/px-shell.mp4)　·　[使用指南](docs/QUICKSTART.md)
+[Windows x64 安装版](https://github.com/TiChuXiXi/px-shell/releases/download/v0.5.0/PX-Shell-v0.5.0-Windows-x64-Setup.exe)　·　[便携 ZIP](https://github.com/TiChuXiXi/px-shell/releases/download/v0.5.0/PX-Shell-v0.5.0-Windows-x64.zip)　·　[播放 34 秒宣传片](docs/px-shell.mp4)　·　[使用指南](docs/QUICKSTART.md)
 
 [![PX Shell 宣传片动态预览，点击播放带音乐的高清版](docs/preview.gif)](https://github.com/TiChuXiXi/px-shell/blob/main/docs/px-shell.mp4)
 
@@ -22,7 +22,7 @@ PX Shell 是为 Windows 10 和 Windows 11 x64 设计的 Rust + GPUI 桌面应用
 
 ## 第一次使用
 
-1. 在 [Releases](https://github.com/TiChuXiXi/px-shell/releases) 下载 `Setup.exe`，默认创建桌面快捷方式，也可以从开始菜单打开。覆盖更新时会沿用上次的勾选状态。也可以解压便携 ZIP，直接运行 `px-shell.exe`。安装版与便携版默认使用同一份主机簿。
+1. 在 [Releases](https://github.com/TiChuXiXi/px-shell/releases) 下载 `Setup.exe`，在「选择安装位置」页输入路径或浏览文件夹。默认创建桌面快捷方式，也可以从开始菜单打开。覆盖更新时会沿用上次的勾选状态。也可以解压便携 ZIP，直接运行 `px-shell.exe`。安装版与便携版默认使用同一份主机簿。
 2. 点击「新建连接」，选择「SSH 终端」，或在搜索框输入 `dev@example.org:2222`。选择密码或私钥，填写组名和备注。
 3. 通过可信渠道核对首次连接显示的 SHA-256 主机指纹，再点击「信任并连接」。选中「记住凭据」后，下次可双击主机登录。单击只选中主机，也可以点右侧的「连接」。
 
@@ -45,6 +45,7 @@ PX Shell 是为 Windows 10 和 Windows 11 x64 设计的 Rust + GPUI 桌面应用
 | 远程文件 | SFTP 目录浏览、拖入上传、多文件选择、下载、改名、新建目录、删除、最大 1 GiB 的 UTF-8 文本分页预览与全文搜索、小文件编辑、操作记录 |
 | 主机监控 | Linux CPU、内存、根分区、负载、运行时间、收发速率与进程，约每 3 秒采样。一级目录按需统计 |
 | 快捷命令 | 自定义命令、当前会话输入框历史、前缀补全、填入后修改再发送 |
+| Agent 接入 | 通过 MCP 按主机授权，复用已保存的 SSH 登录方式，查询系统状态和进程 |
 | 本地工具 | 独立的 Windows PowerShell / ConPTY 标签，终端字号调整，三套像素场景和动效开关 |
 
 ![真实客户端连接本机 SSH 测试服务，显示终端、监控和 SFTP](docs/terminal.png)
@@ -94,9 +95,29 @@ SFTP 默认显示隐藏文件。选中文件，点击「预览」并按 `Ctrl+F`
 | `Ctrl+F` | 在只读阅读器中聚焦全文搜索，回车开始 |
 | `PgUp` / `PgDn` | 只读预览中读取上一页 / 下一页 |
 
+## 用 Agent 查询已保存的主机
+
+在「Agent 接入」里为已确认指纹的 SSH 主机点「允许访问」，复制 Codex 或 JSON 配置。客户端重启后，可以让 Agent “列出已授权的测试机，再看看星港网关的内存用量和 CPU 占用最高的进程”。
+
+![Agent 接入与主机授权](docs/agent.png)
+
+每台主机默认关闭。MCP 通过本机标准输入输出工作，没有网络监听端口。Agent 只获得授权主机的名称、分组、编号和只读查询结果。密码、私钥路径和主机备注不会通过工具返回。详见[接入步骤与工具列表](docs/QUICKSTART.md#agent-接入)。
+
+## 性能实测
+
+在同一台 Windows 10 电脑连接本机 SSH 服务，各测 7 次启动与建连。表中为中位数，单位为毫秒。
+
+| 应用 | 主窗口可响应 | SSH 建连 | 终端响应 |
+| --- | ---: | ---: | ---: |
+| PX Shell 0.5.0 | 374.96 | 869.46 | 1.455 |
+| FinalShell 4.2.4.2 | 4799.19 | 876.78 | 0.877 |
+| PuTTY 0.85 | 104.44 | 929.35 | 2.126 |
+
+PuTTY 测的是配置窗口。终端响应用光标位置查询计时，每个客户端共 140 个样本。Xshell 暂无本机实测数据。查看[测量方法、波动范围和复测脚本](docs/BENCHMARKS.md)或[原始数据](docs/benchmarks.json)。
+
 ## 安装、更新与卸载
 
-安装版按当前用户安装在 `%LOCALAPPDATA%\Programs\PX Shell`，支持覆盖更新，保留已有主机簿和偏好。在「偏好设置」手动检查 GitHub 正式版，下载后和启动前均核对 SHA-256。关闭所有会话后选择「退出并安装」。便携版也可以通过此入口转为安装版，继续便携使用可直接下载新版 ZIP。
+默认安装位置是 `%LOCALAPPDATA%\Programs\PX Shell`。可以改为当前用户有写入权限的独立目录。覆盖更新时会沿用上次的位置，也能改选目录。更换位置会更新快捷方式并移除旧目录的程序文件，主机簿与偏好保持不变。在「偏好设置」手动检查 GitHub 正式版，下载后和启动前均核对 SHA-256。关闭所有会话后选择「退出并安装」。便携版也可以通过此入口转为安装版，继续便携使用可直接下载新版 ZIP。
 
 在 Windows 设置的应用列表中卸载。默认保留主机簿，若勾选清除，便携版共用的默认主机簿也会删除。外部私钥、已下载的远程文件和 `PX_SHELL_HOME` 自定义目录会保留。可在「偏好设置」清理更新安装包。
 
@@ -141,4 +162,4 @@ $env:PX_FIXTURE = "$PWD\.work\fixture"
 cargo test --release --locked -- --include-ignored
 ```
 
-回环测试覆盖指纹核对与变更拦截、密码和私钥登录、PTY 数据、监控解析、进程列表、SFTP 上传下载逐字节比对（含 150 MiB 下载）、1 GiB 文件首中末页、末页关键词搜索、跨块匹配、超限处理、重名保护、远程编辑冲突检测及清理。大文件测试建议预留 2 GiB 可用磁盘空间。结束后在窗口一按 `Ctrl+C` 停止测试服务。
+回环测试覆盖 MCP 握手、权限隔离、连接复用与撤销，指纹核对与变更拦截、密码和私钥登录、PTY 数据、监控解析、进程列表、SFTP 上传下载逐字节比对（含 150 MiB 下载）、1 GiB 文件首中末页、末页关键词搜索、跨块匹配、超限处理、重名保护、远程编辑冲突检测及清理。大文件测试建议预留 2 GiB 可用磁盘空间。结束后在窗口一按 `Ctrl+C` 停止测试服务。

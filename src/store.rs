@@ -50,11 +50,22 @@ pub struct Host {
     pub key: String,
     pub note: String,
     pub favorite: bool,
+    pub agent: bool,
     pub last: u64,
     pub visits: u64,
     pub secret: Vec<u8>,
 }
 impl Host {
+    pub fn agent_ready(&self, book: &Book) -> bool {
+        self.protocol == Protocol::Ssh
+            && self.id != 0
+            && self.validate().is_ok()
+            && (!self.key.is_empty() || !self.secret.is_empty())
+            && book
+                .trusted
+                .get(&self.endpoint())
+                .is_some_and(|s| !s.is_empty())
+    }
     pub fn endpoint(&self) -> String {
         format!("[{}]:{}", self.address.to_lowercase(), self.port)
     }
@@ -338,6 +349,8 @@ impl Book {
     pub fn put(&mut self, mut h: Host) -> u64 {
         self.groups.insert(h.group.clone());
         if h.id == 0 {
+            // A duplicate or an import never inherits permission from the original.
+            h.agent = false;
             h.id = self.next_id;
             self.next_id += 1;
             let id = h.id;
@@ -346,6 +359,12 @@ impl Book {
         }
         let id = h.id;
         if let Some(old) = self.hosts.iter_mut().find(|x| x.id == id) {
+            if old.target() != h.target()
+                || old.key != h.key
+                || (h.key.is_empty() && h.secret.is_empty())
+            {
+                h.agent = false;
+            }
             *old = h
         } else {
             self.hosts.push(h)
@@ -490,6 +509,28 @@ fn read_final(root: &Path, path: &Path, depth: usize, out: &mut Vec<Host>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_access_is_opt_in_and_bound_to_the_target() {
+        let mut book = Book::default();
+        let mut host = Host::parse("pilot@localhost").unwrap();
+        host.key = "test-key".into();
+        host.agent = true;
+        book.put(host);
+        assert!(!book.hosts[0].agent);
+        assert!(!book.hosts[0].agent_ready(&book));
+        book.trusted.insert(book.hosts[0].endpoint(), "pin".into());
+        assert!(book.hosts[0].agent_ready(&book));
+        book.hosts[0].agent = true;
+        let mut changed = book.hosts[0].clone();
+        changed.name = "new name".into();
+        book.put(changed.clone());
+        assert!(book.hosts[0].agent);
+        changed.port += 1;
+        book.put(changed);
+        assert!(!book.hosts[0].agent);
+        let old: Host = serde_json::from_str(r#"{"address":"old"}"#).unwrap();
+        assert!(!old.agent);
+    }
     #[test]
     fn endpoints() {
         assert_eq!(

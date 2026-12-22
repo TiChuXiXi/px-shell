@@ -150,7 +150,15 @@ impl Desk {
                 w.remove_window();
                 return;
             }
+            Dialog::Grant(id) => {
+                self.set_agent(id, true);
+            }
             Dialog::Forget(endpoint) => {
+                for h in &mut self.book.hosts {
+                    if h.endpoint() == endpoint {
+                        h.agent = false;
+                    }
+                }
                 self.book.trusted.remove(&endpoint);
                 self.save()
             }
@@ -742,6 +750,14 @@ impl Desk {
                 ok = "退出";
                 danger = true;
                 content = content.child("所有会话都会断开，进行中的传输也会中断。")
+            }
+            Dialog::Grant(id) => {
+                let host = self.host(id).unwrap_or_default();
+                headline = "允许 Agent 使用此 SSH 连接？".into();
+                ok = "允许只读访问";
+                content = content.child(title(host.name.clone()).truncate()).child(mono(host.target(), a, 14.).truncate())
+                    .child("本机以当前用户启动的 PX Shell MCP 客户端将能连接此主机，读取系统负载、磁盘和进程摘要。")
+                    .child("密码和私钥留在本机。可在 Agent 接入页随时撤销权限。");
             }
             Dialog::Forget(addr) => {
                 danger = true;
